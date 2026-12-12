@@ -2,7 +2,7 @@
 
 Local-first SQLite workbench (Next 16 App Router, TS strict, Tailwind 4, zustand).
 Everything runs in the browser tab: real SQLite WASM, a stateful mock API, JWT/RBAC,
-and IndexedDB persistence. Git repo: private `Sakkarin-bu/backend-studio` on GitHub (branch `main`, remote `origin`).
+and IndexedDB persistence. Git repo: public `Sakkarin-bu/backend-studio` on GitHub (branch `main`, remote `origin`).
 
 ## Commands (read this first)
 
