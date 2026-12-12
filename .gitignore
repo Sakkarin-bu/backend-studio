@@ -1,0 +1,8 @@
+node_modules
+.next
+out
+public/sqlite3.wasm
+*.tsbuildinfo
+next-env.d.ts
+.env*
+!.env.example

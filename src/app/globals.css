@@ -1,0 +1,467 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --radius: 0.625rem;
+  /* NOTE: --font-ubuntu / --font-sarabun are defined by next/font variable
+     classes on <body>, so font stacks must reference them directly where
+     they are used (body / utilities) — never via an intermediate variable
+     declared on :root, where those names do not exist yet and the whole
+     stack resolves to guaranteed-invalid. */
+
+  --background: #f8faf9;
+  --foreground: #111815;
+  --card: #ffffff;
+  --card-foreground: #111815;
+  --popover: #ffffff;
+  --popover-foreground: #111815;
+  --secondary: #eff4f1;
+  --secondary-foreground: #174b37;
+  --muted: #eff4f1;
+  --muted-foreground: #5a6b63;
+  --border: #dce5e0;
+  --input: #dce5e0;
+  --primary: #2f7a5c;
+  --primary-foreground: #ffffff;
+  --primary-soft: #d8f3e5;
+  --primary-soft-foreground: #174b37;
+  --accent: #d8f3e5;
+  --accent-foreground: #174b37;
+  --ring: #3f9c77;
+  --destructive: #c2414b;
+  --destructive-foreground: #ffffff;
+
+  --success: #2e7d5f;
+  --success-soft: #d8f3e5;
+  --success-soft-foreground: #174b37;
+  --info: #2b7a8b;
+  --info-soft: #ddf3f6;
+  --info-soft-foreground: #0d3b43;
+  --warning: #a35f18;
+  --warning-soft: #fbeedb;
+  --warning-soft-foreground: #5b3408;
+  --danger: #c2414b;
+  --danger-soft: #fbe4e6;
+  --danger-soft-foreground: #641a22;
+
+  --surface-raised: #ffffff;
+  --surface-sunken: #f2f7f4;
+  --border-strong: #c7d4cd;
+  --grid-dot: #cddbd4;
+}
+
+.dark {
+  --background: #0d1110;
+  --foreground: #ebf2ee;
+  --card: #131917;
+  --card-foreground: #ebf2ee;
+  --popover: #131917;
+  --popover-foreground: #ebf2ee;
+  --secondary: #1a221f;
+  --secondary-foreground: #d7e5de;
+  --muted: #1a221f;
+  --muted-foreground: #8fa399;
+  --border: #24302b;
+  --input: #24302b;
+  --primary: #6ee7b7;
+  --primary-foreground: #092419;
+  --primary-soft: #173329;
+  --primary-soft-foreground: #a7f3d0;
+  --accent: #173329;
+  --accent-foreground: #a7f3d0;
+  --ring: #6ee7b7;
+  --destructive: #fda4af;
+  --destructive-foreground: #2c0b10;
+
+  --success: #6ee7b7;
+  --success-soft: #173329;
+  --success-soft-foreground: #a7f3d0;
+  --info: #67e8f9;
+  --info-soft: #103038;
+  --info-soft-foreground: #a5f3fc;
+  --warning: #fcd34d;
+  --warning-soft: #33270f;
+  --warning-soft-foreground: #fde68a;
+  --danger: #fda4af;
+  --danger-soft: #3a1820;
+  --danger-soft-foreground: #fecdd3;
+
+  --surface-raised: #161e1b;
+  --surface-sunken: #0a0e0d;
+  --border-strong: #31403a;
+  --grid-dot: #22302a;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-soft-foreground: var(--primary-soft-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-success-soft-foreground: var(--success-soft-foreground);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-info-soft-foreground: var(--info-soft-foreground);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-soft-foreground: var(--warning-soft-foreground);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-soft-foreground: var(--danger-soft-foreground);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-border-strong: var(--border-strong);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --font-sans: var(--font-ubuntu), var(--font-sarabun), ui-sans-serif, system-ui, sans-serif;
+  /* Mono stack: Latin stays JetBrains Mono; Thai glyphs (absent from
+     JetBrains) fall back to Sarabun instead of the OS default font. */
+  --font-mono: var(--font-jetbrains), var(--font-sarabun), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+* {
+  border-color: var(--border);
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-ubuntu), var(--font-sarabun), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior: none;
+}
+
+::selection {
+  background: var(--primary-soft);
+  color: var(--primary-soft-foreground);
+}
+
+button,
+a,
+input,
+textarea,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
+/* Quiet, instrument-panel scrollbars. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-foreground);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.font-mono {
+  font-variant-ligatures: none;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.grid-dots {
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+  background-size: 18px 18px;
+  background-position: -1px -1px;
+}
+
+.hairline-top {
+  box-shadow: inset 0 1px 0 0 var(--border);
+}
+
+.focus-ring {
+  outline: none;
+}
+
+.focus-ring:focus-visible {
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
+}
+
+/* CodeMirror surface */
+.cm-editor {
+  height: 100%;
+  max-width: 100%;
+  background: transparent;
+  font-size: 12.5px;
+}
+
+.cm-editor .cm-scroller {
+  font-family: var(--font-mono);
+  line-height: 1.65;
+  /* Long lines scroll inside the editor instead of widening/blowing it out. */
+  overflow-x: auto;
+  overflow-y: auto !important;
+}
+
+.cm-editor.cm-focused {
+  outline: none !important;
+}
+
+.cm-editor .cm-gutters {
+  background: transparent;
+  border-right: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+.cm-editor .cm-activeLine,
+.cm-editor .cm-activeLineGutter {
+  background: color-mix(in srgb, var(--primary) 6%, transparent) !important;
+}
+
+.cm-editor .cm-selectionBackground,
+.cm-editor.cm-focused .cm-selectionBackground,
+.cm-editor ::selection {
+  background: color-mix(in srgb, var(--primary) 24%, transparent) !important;
+}
+
+.cm-editor .cm-cursor {
+  border-left-color: var(--primary);
+}
+
+/* React Flow */
+.react-flow__attribution {
+  display: none;
+}
+
+.react-flow__handle {
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--primary);
+  background: var(--card);
+}
+
+.react-flow__handle:hover {
+  background: var(--primary);
+}
+
+.react-flow__node {
+  cursor: default;
+}
+
+.react-flow__pane {
+  cursor: grab;
+}
+
+.react-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--primary);
+}
+
+/* Zoom/fit controls: xyflow ships a hard-coded white button style that wins
+   over Tailwind's layered utilities, so theme it here (unlayered) instead.
+   Uses theme tokens, so it reads correctly in light and dark mode. */
+.react-flow__controls {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 6px 20px -10px rgb(0 0 0 / 0.35);
+}
+
+.react-flow__controls button {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  color: var(--foreground);
+  width: 30px;
+  height: 30px;
+}
+
+.react-flow__controls button:last-child {
+  border-bottom: none;
+}
+
+.react-flow__controls button:hover {
+  background: var(--secondary);
+}
+
+.react-flow__controls button svg {
+  fill: currentColor;
+}
+
+.react-flow__minimap {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+/* Radix animation helpers */
+@keyframes bs-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes bs-overlay-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes bs-content-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes bs-content-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.97);
+  }
+}
+
+@keyframes bs-sheet-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes bs-sheet-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes bs-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes bs-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-overlay-in {
+  animation: bs-overlay-in 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.animate-overlay-out {
+  animation: bs-overlay-out 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.animate-content-in {
+  animation: bs-content-in 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.animate-content-out {
+  animation: bs-content-out 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.animate-sheet-in {
+  animation: bs-sheet-in 260ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.animate-sheet-out {
+  animation: bs-sheet-out 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.animate-toast-in {
+  animation: bs-toast-in 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.animate-fade-up {
+  animation: bs-fade-up 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

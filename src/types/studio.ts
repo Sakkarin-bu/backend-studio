@@ -1,0 +1,294 @@
+export type SqlType =
+  | "INTEGER"
+  | "TEXT"
+  | "REAL"
+  | "BLOB"
+  | "BOOLEAN"
+  | "DATETIME"
+  | "JSON";
+
+export type ReferentialAction = "CASCADE" | "RESTRICT" | "SET NULL" | "NO ACTION";
+
+export type TransformKind =
+  | "none"
+  | "trim"
+  | "lowercase"
+  | "uppercase"
+  | "slugify"
+  | "uuid"
+  | "now";
+
+export type HashKind = "none" | "sha256" | "sha512" | "pbkdf2";
+
+export type PolicyEffect = "DENY" | "ALLOW_ALL" | "OWN_ONLY";
+export type PolicyAction = "create" | "read" | "update" | "delete";
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export interface ColumnValidation {
+  required?: boolean;
+  minLength?: number;
+  maxLength?: number;
+  min?: number;
+  max?: number;
+  email?: boolean;
+  url?: boolean;
+  regex?: string;
+  enumValues?: string[];
+}
+
+export interface ForeignKeyRef {
+  table: string;
+  column: string;
+  onDelete: ReferentialAction;
+}
+
+export interface ColumnSchema {
+  id: string;
+  name: string;
+  type: SqlType;
+  primaryKey: boolean;
+  autoIncrement: boolean;
+  notNull: boolean;
+  unique: boolean;
+  default: string | null;
+  foreignKey: ForeignKeyRef | null;
+  validation: ColumnValidation;
+  transform: TransformKind;
+  hash: HashKind;
+  hidden: boolean;
+}
+
+export interface TableSchema {
+  id: string;
+  name: string;
+  columns: ColumnSchema[];
+  position: { x: number; y: number };
+  ownerColumn: string | null;
+}
+
+export type RouteKind =
+  | "list"
+  | "find"
+  | "create"
+  | "replace"
+  | "patch"
+  | "delete"
+  | "nested-list";
+
+export type FaultInjection = "none" | "429" | "500" | "503";
+
+export interface ApiRoute {
+  id: string;
+  method: HttpMethod;
+  path: string;
+  table: string;
+  kind: RouteKind;
+  parentTable: string | null;
+  parentForeignKey: string | null;
+  hiddenFields: string[];
+  latencyMs: number;
+  fault: FaultInjection;
+  enabled: boolean;
+}
+
+export interface Actor {
+  id: string;
+  name: string;
+  userId: number;
+  role: string;
+  email: string;
+  description: string;
+  builtIn: boolean;
+}
+
+export type TokenMode = "valid" | "expired" | "tampered";
+
+export interface WorkspaceMeta {
+  version: number;
+  tables: TableSchema[];
+  routes: ApiRoute[];
+  policies: Record<string, PolicyEffect>;
+  actors: Actor[];
+  activeActorId: string;
+  tokenMode: TokenMode;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PolicyMap = Record<string, PolicyEffect>;
+
+export type TracePhase =
+  | "http"
+  | "auth"
+  | "rbac"
+  | "validation"
+  | "transform"
+  | "hash"
+  | "sql"
+  | "persist"
+  | "result"
+  | "error";
+
+export interface TraceStep {
+  id: string;
+  at: string;
+  phase: TracePhase;
+  message: string;
+  detail?: string;
+  status: "ok" | "error" | "info";
+}
+
+export interface TraceEntry {
+  id: string;
+  at: string;
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
+  actorName: string;
+  actorRole: string;
+  steps: TraceStep[];
+  sql: string[];
+  requestBody: unknown;
+  responseBody: unknown;
+}
+
+export interface QueryResult {
+  columns: string[];
+  rows: Record<string, unknown>[];
+  changes: number;
+  lastInsertRowid: number;
+  durationMs: number;
+}
+
+export interface SnapshotMeta {
+  id: string;
+  name: string;
+  createdAt: string;
+  size: number;
+  tableCount: number;
+  rowCount: number;
+}
+
+export interface StoredSnapshot extends SnapshotMeta {
+  bytes: Uint8Array;
+  workspace: WorkspaceMeta;
+}
+
+/** In-memory point-in-time capture used by the undo/redo stacks. */
+export interface WorkspaceSnapshotData {
+  bytes: Uint8Array;
+  meta: WorkspaceMeta;
+}
+
+export interface UndoEntry {
+  id: string;
+  label: string;
+  at: string;
+  before: WorkspaceSnapshotData;
+  after: WorkspaceSnapshotData;
+}
+
+export interface BackupMeta {
+  id: string;
+  label: string;
+  at: string;
+  size: number;
+  tableCount: number;
+  rowCount: number;
+}
+
+/** Persistent safety capture (IndexedDB), taken before destructive actions. */
+export interface StoredBackup extends BackupMeta {
+  bytes: Uint8Array;
+  workspace: WorkspaceMeta;
+}
+
+export interface MockApiRequest {
+  method: HttpMethod;
+  path: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+}
+
+export interface MockApiResponse {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  body: unknown;
+  sql: string[];
+  trace: TraceStep[];
+  durationMs: number;
+  mutated: boolean;
+  mocked: boolean;
+  transport: "service-worker" | "direct" | "external";
+}
+
+/**
+ * Optional real-backend target for the request runner. When set, Send leaves
+ * the app and fetches `${baseUrl}${path}` for real instead of executing the
+ * local SQLite mock. Kept in memory only — never persisted.
+ */
+export interface ExternalApiTarget {
+  baseUrl: string;
+  authorization: string;
+}
+
+/**
+ * Ephemeral per-route request-runner draft (kept in memory only, never
+ * persisted). Survives studio switches, route switches, and remounts so a
+ * typed id/body and the last response are never lost mid-task.
+ */
+export interface RunnerDraft {
+  method: HttpMethod;
+  path: string;
+  recordId: string;
+  body: string;
+  page: string;
+  limit: string;
+  sort: string;
+  search: string;
+  include: string;
+  filterColumn: string;
+  filterValue: string;
+  response: MockApiResponse | null;
+}
+
+export interface JwtClaims {
+  sub: string;
+  id: number;
+  name: string;
+  role: string;
+  email: string;
+  iat: number;
+  exp: number;
+  iss: string;
+}
+
+export interface JwtVerification {
+  valid: boolean;
+  payload: JwtClaims | null;
+  error?: "missing" | "expired" | "signature" | "malformed";
+}
+
+export interface HydratedRecord extends Record<string, unknown> {
+  __included?: Record<string, unknown>;
+}
+
+export interface ExportBundle {
+  sqlite: string;
+  postgres: string;
+  openapi: string;
+  curl: string;
+  fetch: string;
+  middleware: string;
+}
+
+export type StudioView = "er" | "api" | "rbac" | "data";
+
+export interface ToastMessage {
+  id: string;
+  title: string;
+  description?: string;
+  variant: "default" | "success" | "error";
+}

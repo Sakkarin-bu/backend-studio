@@ -1,0 +1,1946 @@
+import { create } from "zustand";
+import type {
+  Actor,
+  ApiRoute,
+  BackupMeta,
+  ColumnSchema,
+  HttpMethod,
+  MockApiRequest,
+  MockApiResponse,
+  PolicyAction,
+  PolicyEffect,
+  ExternalApiTarget,
+  QueryResult,
+  RunnerDraft,
+  SnapshotMeta,
+  TableSchema,
+  StoredBackup,
+  TokenMode,
+  TraceEntry,
+  TraceStep,
+  UndoEntry,
+  WorkspaceMeta,
+  WorkspaceSnapshotData,
+} from "@/types/studio";
+import { sqlite } from "@/lib/db/sqlite-client";
+import {
+  clearBackups as clearBackupsRecord,
+  clearWorkspace,
+  deleteBackup as deleteBackupRecord,
+  deleteSnapshot as deleteSnapshotRecord,
+  getBackup,
+  getSnapshot,
+  listBackups,
+  listSnapshots,
+  loadDatabaseBytes,
+  loadHistory,
+  loadWorkspaceMeta,
+  saveBackup as saveBackupRecord,
+  saveDatabaseBytes,
+  saveHistory,
+  saveSnapshot as saveSnapshotRecord,
+  saveWorkspaceMeta,
+} from "@/lib/db/indexeddb-store";
+import { syncTablesFromDb, type DbTableInfo } from "@/lib/db/schema-sync";
+import { firstKeyword, splitSqlStatements, translateMysqlToSqlite } from "@/lib/db/mysql-compat";
+import {
+  buildCreateTable,
+  buildDatabaseDDL,
+  buildRebuildPlan,
+  buildRenameTable,
+  childForeignKeys,
+  primaryKeyOf,
+  validateTableSchema,
+} from "@/lib/db/schema-compiler";
+import {
+  buildDefaultPolicies,
+  BYPASS_ROLE,
+  isBypassActor,
+  mergePolicies,
+  policyKey,
+} from "@/lib/engine/rbac-evaluator";
+import { createActorToken, decodeJwt } from "@/lib/crypto/hash-engine";
+import { prepareRecord } from "@/lib/engine/validator";
+import { samplePayload } from "@/lib/engine/sample-payload";
+import {
+  executeDirectRequest,
+  isServiceWorkerControlled,
+  prepareServiceWorker,
+  startMockBridge,
+  takeCachedResponse,
+  type ServiceWorkerStatus,
+} from "@/lib/engine/sw-bridge";
+import {
+  seedShowcaseRows,
+  seedStarterWorkspace,
+  starterActors,
+  starterRoutes,
+  starterTables,
+} from "@/lib/starter/coursehub-seed";
+import { makeId, nowIso, quoteIdent, toNumber } from "@/lib/utils";
+import { toast } from "@/lib/toast";
+import { fill, LANGUAGE_STORAGE_KEY, UI_TEXT, type Lang } from "@/lib/i18n";
+
+const WORKSPACE_VERSION = 1;
+
+export interface IdorProbeResult {
+  status: number;
+  safe: boolean;
+  table: string;
+  recordId: unknown;
+  ownerId: unknown;
+  actorName: string;
+  actorRole: string;
+  message: string;
+  at: string;
+}
+
+export interface SqlRunResult {
+  result?: QueryResult;
+  error?: string;
+}
+
+interface StudioStore {
+  initialized: boolean;
+  booting: boolean;
+  bootError: string | null;
+  view: "er" | "api" | "rbac" | "data";
+  tables: TableSchema[];
+  routes: ApiRoute[];
+  policies: Record<string, PolicyEffect>;
+  actors: Actor[];
+  activeActorId: string;
+  tokenMode: TokenMode;
+  activeToken: string | null;
+  tokenError: string | null;
+  rowCounts: Record<string, number>;
+  traces: TraceEntry[];
+  traceOpen: boolean;
+  snapshots: SnapshotMeta[];
+  dbSize: number;
+  lastSavedAt: string | null;
+  lastSaveError: string | null;
+  workspaceCreatedAt: string;
+  dbRevision: number;
+  dataRevision: number;
+  selectedTableId: string | null;
+  selectedRouteId: string | null;
+  swStatus: ServiceWorkerStatus;
+  navCollapsed: boolean;
+  lastApiResponse: MockApiResponse | null;
+  lastIdorResult: IdorProbeResult | null;
+  runnerDrafts: Record<string, RunnerDraft>;
+  externalTarget: ExternalApiTarget | null;
+  language: Lang;
+
+  initialize: () => Promise<void>;
+  generateToken: () => Promise<string | null>;
+  setView: (view: StudioStore["view"]) => void;
+  setSelectedTableId: (id: string | null) => void;
+  setSelectedRouteId: (id: string | null) => void;
+  setTraceOpen: (open: boolean) => void;
+  setNavCollapsed: (collapsed: boolean) => void;
+  clearTraces: () => void;
+  setActiveActor: (id: string) => Promise<void>;
+  setTokenMode: (mode: TokenMode) => Promise<void>;
+  addActor: (input: Omit<Actor, "id" | "builtIn">) => Promise<void>;
+  removeActor: (id: string) => void;
+  setPolicy: (role: string, table: string, action: PolicyAction, effect: PolicyEffect) => void;
+  generateCrud: (tableId: string) => number;
+  addRoute: (route: Omit<ApiRoute, "id">) => string;
+  updateRoute: (id: string, patch: Partial<ApiRoute>) => void;
+  removeRoute: (id: string) => void;
+  applyTableDraft: (original: TableSchema | null, draft: TableSchema) => Promise<string | null>;
+  dropTable: (tableId: string) => Promise<string | null>;
+  addRelationship: (
+    childTableId: string,
+    childColumnId: string,
+    parentTable: string,
+    parentColumn: string,
+    onDelete: "CASCADE" | "RESTRICT" | "SET NULL" | "NO ACTION",
+  ) => Promise<string | null>;
+  setTablePosition: (id: string, position: { x: number; y: number }) => void;
+  refreshRowCounts: () => Promise<void>;
+  seedRows: (tableName: string, count?: number) => Promise<string | null>;
+  insertRow: (tableName: string, values: Record<string, unknown>) => Promise<string | null>;
+  clearAllData: () => Promise<string | null>;
+  clearEverything: () => Promise<string | null>;
+  undoStack: UndoEntry[];
+  redoStack: UndoEntry[];
+  backups: BackupMeta[];
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  refreshBackups: () => Promise<void>;
+  backupNow: () => Promise<void>;
+  restoreBackup: (id: string) => Promise<void>;
+  deleteBackup: (id: string) => Promise<void>;
+  clearBackups: () => Promise<void>;
+  deleteRow: (tableName: string, pkValue: unknown) => Promise<string | null>;
+  runSql: (sql: string) => Promise<SqlRunResult>;
+  saveSnapshot: (name: string) => Promise<void>;
+  restoreSnapshot: (id: string) => Promise<void>;
+  deleteSnapshot: (id: string) => Promise<void>;
+  refreshSnapshots: () => Promise<void>;
+  resetWorkspace: () => Promise<void>;
+  setRunnerDraft: (routeId: string, patch: Partial<RunnerDraft>) => void;
+  setExternalTarget: (target: ExternalApiTarget | null) => void;
+  setLanguage: (language: Lang) => void;
+  sendApiRequest: (input: { method: HttpMethod; path: string; body?: unknown }) => Promise<MockApiResponse>;
+  recordApiResult: (response: MockApiResponse, request: MockApiRequest) => void;
+  runIdorProbe: () => Promise<IdorProbeResult | null>;
+}
+
+let initializePromise: Promise<void> | null = null;
+let metaSaveTimer: number | null = null;
+let dbSaveTimer: number | null = null;
+let dbSaveChain: Promise<void> = Promise.resolve();
+let persistenceEpoch = 0;
+
+function currentMeta(state: StudioStore): WorkspaceMeta {
+  return {
+    version: WORKSPACE_VERSION,
+    tables: state.tables,
+    routes: state.routes,
+    policies: state.policies,
+    actors: state.actors,
+    activeActorId: state.activeActorId,
+    tokenMode: state.tokenMode,
+    createdAt: state.workspaceCreatedAt,
+    updatedAt: nowIso(),
+  };
+}
+
+function scheduleMetaSave(): void {
+  if (typeof window === "undefined") return;
+  if (metaSaveTimer) window.clearTimeout(metaSaveTimer);
+  metaSaveTimer = window.setTimeout(() => {
+    metaSaveTimer = null;
+    const state = useStudioStore.getState();
+    if (!state.initialized) return;
+    void saveWorkspaceMeta(currentMeta(state)).catch((error) => {
+      useStudioStore.setState({
+        lastSaveError: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }, 350);
+}
+
+function scheduleDbSave(delay = 500): void {
+  if (typeof window === "undefined") return;
+  if (dbSaveTimer) window.clearTimeout(dbSaveTimer);
+  const epoch = persistenceEpoch;
+  dbSaveTimer = window.setTimeout(() => {
+    dbSaveTimer = null;
+    dbSaveChain = dbSaveChain
+      .then(async () => {
+        if (epoch !== persistenceEpoch) return;
+        const state = useStudioStore.getState();
+        if (!state.initialized) return;
+        const bytes = await sqlite.exportDb();
+        if (epoch !== persistenceEpoch) return;
+        await saveDatabaseBytes(bytes);
+        useStudioStore.setState({
+          dbSize: bytes.byteLength,
+          lastSavedAt: nowIso(),
+          lastSaveError: null,
+        });
+      })
+      .catch((error) => {
+        useStudioStore.setState({
+          lastSaveError: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }, delay);
+}
+
+function invalidatePersistence(): void {
+  persistenceEpoch += 1;
+  if (dbSaveTimer) {
+    window.clearTimeout(dbSaveTimer);
+    dbSaveTimer = null;
+  }
+  if (metaSaveTimer) {
+    window.clearTimeout(metaSaveTimer);
+    metaSaveTimer = null;
+  }
+}
+
+function normalizeTable(table: TableSchema): TableSchema {
+  return {
+    ...table,
+    position: table.position ?? { x: 80, y: 80 },
+    ownerColumn: table.ownerColumn ?? null,
+    columns: (table.columns ?? []).map((column) => ({
+      ...column,
+      primaryKey: Boolean(column.primaryKey),
+      autoIncrement: Boolean(column.autoIncrement),
+      notNull: Boolean(column.notNull),
+      unique: Boolean(column.unique),
+      default: column.default ?? null,
+      foreignKey: column.foreignKey ?? null,
+      validation: column.validation ?? {},
+      transform: column.transform ?? "none",
+      hash: column.hash ?? "none",
+      hidden: Boolean(column.hidden),
+    })),
+  };
+}
+
+function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
+  const tables = (meta.tables ?? []).map(normalizeTable);
+  const actors = meta.actors?.length ? [...meta.actors] : starterActors();
+  // Workspaces saved before the bypass actor existed get it migrated in
+  // (right after the guest), so returning users gain Full Access too.
+  if (!actors.some((actor) => actor.id === "actor_bypass" || actor.role === BYPASS_ROLE)) {
+    const bypass = starterActors().find((actor) => actor.role === BYPASS_ROLE);
+    if (bypass) actors.splice(Math.min(1, actors.length), 0, bypass);
+  }
+  // The app always starts as Full Access (bypass); switching actor is a
+  // per-session choice that a reload deliberately resets to the default.
+  const bypassActor = actors.find((actor) => actor.role === BYPASS_ROLE || actor.id === "actor_bypass");
+  const activeActorId =
+    bypassActor?.id ??
+    (actors.some((actor) => actor.id === meta.activeActorId)
+      ? meta.activeActorId
+      : actors[0]?.id ?? "actor_alice");
+  const routes = (meta.routes ?? []).map((route) => ({
+    ...route,
+    hiddenFields: route.hiddenFields ?? [],
+    latencyMs: route.latencyMs ?? 45,
+    fault: route.fault ?? "none",
+    enabled: route.enabled ?? true,
+    parentTable: route.parentTable ?? null,
+    parentForeignKey: route.parentForeignKey ?? null,
+  }));
+  return {
+    version: WORKSPACE_VERSION,
+    tables,
+    routes,
+    policies: mergePolicies(buildDefaultPolicies(tables), meta.policies),
+    actors,
+    activeActorId,
+    tokenMode: meta.tokenMode === "expired" || meta.tokenMode === "tampered" ? meta.tokenMode : "valid",
+    createdAt: meta.createdAt ?? nowIso(),
+    updatedAt: meta.updatedAt ?? nowIso(),
+  };
+}
+
+function ddlSignature(table: TableSchema): string {
+  return JSON.stringify(
+    table.columns.map((column) => [
+      column.id,
+      column.name,
+      column.type,
+      column.primaryKey,
+      column.autoIncrement,
+      column.notNull,
+      column.unique,
+      column.default,
+      column.foreignKey,
+    ]),
+  );
+}
+
+function replacePathSegment(path: string, oldName: string, newName: string): string {
+  return path
+    .split("/")
+    .map((segment) => (segment === oldName ? newName : segment))
+    .join("/");
+}
+
+/** First-open route: a GET list endpoint, so the runner defaults to GET. */
+function preferredRouteId(routes: ApiRoute[]): string | null {
+  return (
+    routes.find((route) => route.id === "courses_list")?.id ??
+    routes.find((route) => route.method === "GET" && route.kind === "list")?.id ??
+    routes.find((route) => route.method === "GET")?.id ??
+    routes[0]?.id ??
+    null
+  );
+}
+
+function buildContext() {
+  const state = useStudioStore.getState();
+  return {
+    db: sqlite,
+    tables: state.tables,
+    routes: state.routes,
+    policies: state.policies,
+    actors: state.actors,
+    activeActor: state.actors.find((candidate) => candidate.id === state.activeActorId) ?? null,
+  };
+}
+
+function toastText() {
+  return UI_TEXT[useStudioStore.getState().language].toasts;
+}
+
+// --- Undo/redo + persistent backups ---------------------------------------
+// Every capture is a (DB bytes + workspace meta) pair. Capturing costs one
+// exportDb (a few ms at demo scale) and only happens around discrete
+// mutations — never on reads/keystrokes — so the app stays fast.
+
+const UNDO_LIMIT = 30;
+const BACKUP_LIMIT = 20;
+
+async function captureWorkspace(): Promise<WorkspaceSnapshotData> {
+  const state = useStudioStore.getState();
+  return { bytes: await sqlite.exportDb(), meta: currentMeta(state) };
+}
+
+function bytesFingerprint(bytes: Uint8Array): string {
+  const step = Math.max(1, Math.floor(bytes.byteLength / 65536));
+  let hash = 5381;
+  for (let i = 0; i < bytes.byteLength; i += step) {
+    hash = ((hash << 5) + hash + bytes[i]) >>> 0;
+  }
+  return `${bytes.byteLength}:${hash}`;
+}
+
+function sameWorkspace(a: WorkspaceSnapshotData, b: WorkspaceSnapshotData): boolean {
+  if (bytesFingerprint(a.bytes) !== bytesFingerprint(b.bytes)) return false;
+  return (
+    JSON.stringify({ ...a.meta, updatedAt: "" }) === JSON.stringify({ ...b.meta, updatedAt: "" })
+  );
+}
+
+async function pushUndo(label: string, before: WorkspaceSnapshotData): Promise<void> {
+  try {
+    const after = await captureWorkspace();
+    if (sameWorkspace(before, after)) return;
+    const entry: UndoEntry = { id: makeId("undo"), label, at: nowIso(), before, after };
+    useStudioStore.setState((state) => ({
+      undoStack: [...state.undoStack, entry].slice(-UNDO_LIMIT),
+      redoStack: [],
+    }));
+    persistHistory();
+  } catch {
+    // Undo bookkeeping must never break the action it guards.
+  }
+}
+
+/** Undo/redo stacks persist in IndexedDB so they survive a page refresh. */
+function persistHistory(): void {
+  const state = useStudioStore.getState();
+  void saveHistory(state.undoStack, state.redoStack).catch(() => {
+    // Quota or unavailable storage: history simply stays session-only.
+  });
+}
+
+function validUndoEntry(candidate: unknown): candidate is UndoEntry {
+  if (!candidate || typeof candidate !== "object") return false;
+  const entry = candidate as UndoEntry;
+  const okSnap = (snap: unknown): boolean =>
+    !!snap &&
+    typeof snap === "object" &&
+    "bytes" in snap &&
+    "meta" in snap &&
+    Array.isArray((snap as WorkspaceSnapshotData).meta?.tables);
+  return okSnap(entry.before) && okSnap(entry.after);
+}
+
+function normalizeLoadedBytes(bytes: unknown): Uint8Array {
+  if (bytes instanceof Uint8Array) return bytes;
+  if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
+  return new Uint8Array((bytes as ArrayLike<number>) ?? []);
+}
+
+async function restoreWorkspaceData(snap: WorkspaceSnapshotData): Promise<void> {
+  invalidatePersistence();
+  await sqlite.importDb(snap.bytes);
+  const meta = normalizeMeta(snap.meta);
+  const state = useStudioStore.getState();
+  const activeActorId = meta.actors.some((actor) => actor.id === snap.meta.activeActorId)
+    ? snap.meta.activeActorId
+    : meta.activeActorId;
+  useStudioStore.setState({
+    tables: meta.tables,
+    routes: meta.routes,
+    policies: meta.policies,
+    actors: meta.actors,
+    activeActorId,
+    tokenMode: meta.tokenMode,
+    workspaceCreatedAt: meta.createdAt,
+    runnerDrafts: Object.fromEntries(
+      Object.entries(state.runnerDrafts).filter(([routeId]) =>
+        meta.routes.some((route) => route.id === routeId),
+      ),
+    ),
+    selectedTableId: meta.tables.some((table) => table.id === state.selectedTableId)
+      ? state.selectedTableId
+      : meta.tables[0]?.id ?? null,
+    selectedRouteId: meta.routes.some((route) => route.id === state.selectedRouteId)
+      ? state.selectedRouteId
+      : preferredRouteId(meta.routes),
+    lastApiResponse: null,
+    lastIdorResult: null,
+    dbSize: snap.bytes.byteLength,
+    lastSavedAt: nowIso(),
+    dbRevision: state.dbRevision + 1,
+    dataRevision: state.dataRevision + 1,
+  });
+  await useStudioStore.getState().generateToken();
+  await useStudioStore.getState().refreshRowCounts();
+  await saveWorkspaceMeta(currentMeta(useStudioStore.getState()));
+  await saveDatabaseBytes(snap.bytes);
+}
+
+async function takeBackup(label: string): Promise<void> {
+  try {
+    const state = useStudioStore.getState();
+    if (state.tables.length === 0) return;
+    const bytes = await sqlite.exportDb();
+    const entry: StoredBackup = {
+      id: makeId("backup"),
+      label,
+      at: nowIso(),
+      size: bytes.byteLength,
+      tableCount: state.tables.length,
+      rowCount: Object.values(state.rowCounts).reduce((sum, count) => sum + count, 0),
+      bytes,
+      workspace: currentMeta(state),
+    };
+    await saveBackupRecord(entry);
+    const all = await listBackups();
+    for (const stale of all.slice(BACKUP_LIMIT)) {
+      await deleteBackupRecord(stale.id);
+    }
+    await useStudioStore.getState().refreshBackups();
+  } catch {
+    // Best-effort safety net: never block the destructive action itself.
+  }
+}
+
+// --- SQL -> schema sync ----------------------------------------------------
+
+async function introspectDbTables(): Promise<DbTableInfo[]> {
+  const tablesResult = await sqlite.exec(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+  );
+  const infos: DbTableInfo[] = [];
+  for (const row of tablesResult.rows) {
+    const name = String(row.name);
+    const literal = `'${name.replaceAll("'", "''")}'`;
+    const columnsResult = await sqlite.exec(`PRAGMA table_info(${literal})`);
+    const fkResult = await sqlite.exec(`PRAGMA foreign_key_list(${literal})`);
+    const indexResult = await sqlite.exec(`PRAGMA index_list(${literal})`);
+    const uniqueColumns: string[] = [];
+    for (const index of indexResult.rows) {
+      if (Number(index.unique ?? 0) !== 1) continue;
+      const infoResult = await sqlite.exec(`PRAGMA index_info(${quoteIdent(String(index.name))})`);
+      if (infoResult.rows.length === 1) uniqueColumns.push(String(infoResult.rows[0].name));
+    }
+    infos.push({
+      name,
+      columns: columnsResult.rows.map((column) => ({
+        name: String(column.name),
+        type: String(column.type ?? ""),
+        notNull: Number(column.notnull ?? 0) === 1,
+        defaultValue: column.dflt_value === null || column.dflt_value === undefined ? null : String(column.dflt_value),
+        pk: Number(column.pk ?? 0),
+      })),
+      foreignKeys: fkResult.rows.map((fk) => ({
+        from: String(fk.from),
+        toTable: String(fk.table),
+        toColumn: String(fk.to ?? "id"),
+        onDelete: String(fk.on_delete ?? "NO ACTION"),
+      })),
+      uniqueColumns,
+    });
+  }
+  return infos;
+}
+
+async function syncSchemaFromDb(): Promise<boolean> {
+  try {
+    const state = useStudioStore.getState();
+    if (!state.initialized) return false;
+    const dbTables = await introspectDbTables();
+    const { tables, addedNames, removedNames, changed } = syncTablesFromDb(state.tables, dbTables);
+    if (!changed) return false;
+    const addedTables = tables.filter((table) => addedNames.includes(table.name));
+    const routes = [
+      ...state.routes.filter(
+        (route) =>
+          !removedNames.includes(route.table) &&
+          !(route.parentTable && removedNames.includes(route.parentTable)),
+      ),
+      ...starterRoutes(addedTables).filter(
+        (route) => !state.routes.some((candidate) => candidate.id === route.id),
+      ),
+    ];
+    const policies = mergePolicies(buildDefaultPolicies(tables), state.policies);
+    for (const name of removedNames) {
+      for (const key of Object.keys(policies)) {
+        if (key.split("::")[1] === name) delete policies[key];
+      }
+    }
+    useStudioStore.setState({
+      tables,
+      routes,
+      policies,
+      selectedTableId: tables.some((table) => table.id === state.selectedTableId)
+        ? state.selectedTableId
+        : tables[0]?.id ?? null,
+      selectedRouteId: routes.some((route) => route.id === state.selectedRouteId)
+        ? state.selectedRouteId
+        : preferredRouteId(routes),
+      runnerDrafts: Object.fromEntries(
+        Object.entries(state.runnerDrafts).filter(([routeId]) =>
+          routes.some((route) => route.id === routeId),
+        ),
+      ),
+    });
+    scheduleMetaSave();
+    if (addedNames.length > 0 || removedNames.length > 0) {
+      toast(toastText().schemaSynced, {
+        description: [
+          ...addedNames.map((name) => `+${name}`),
+          ...removedNames.map((name) => `−${name}`),
+        ].join("  "),
+        variant: "success",
+      });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// API executions capture their pre-state in the context provider (invoked by
+// both the SW bridge and the direct executor right before execution), and
+// recordApiResult turns it into an undo entry when the request mutated.
+let pendingApiBefore: WorkspaceSnapshotData | null = null;
+async function buildContextWithCapture() {
+  pendingApiBefore = await captureWorkspace().catch(() => null);
+  return buildContext();
+}
+
+function traceForSql(sql: string, status: "ok" | "error", message: string, detail?: string): TraceEntry {
+  const step: TraceStep = {
+    id: makeId("trace"),
+    at: nowIso(),
+    phase: "sql",
+    message: sql,
+    detail,
+    status,
+  };
+  return {
+    id: makeId("trace"),
+    at: nowIso(),
+    method: "SQL",
+    path: message,
+    status: status === "ok" ? 200 : 500,
+    durationMs: 0,
+    actorName: "Data Studio",
+    actorRole: "local",
+    steps: [step],
+    sql: [sql],
+    requestBody: null,
+    responseBody: null,
+  };
+}
+
+function pushTrace(entry: TraceEntry): void {
+  useStudioStore.setState((state) => ({
+    traces: [entry, ...state.traces].slice(0, 80),
+  }));
+}
+
+async function rowCountsFor(tables: TableSchema[]): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  await Promise.all(
+    tables.map(async (table) => {
+      try {
+        const result = await sqlite.exec(`SELECT COUNT(*) AS count FROM ${quoteIdent(table.name)}`);
+        counts[table.name] = toNumber(result.rows[0]?.count);
+      } catch {
+        counts[table.name] = 0;
+      }
+    }),
+  );
+  return counts;
+}
+
+export const useStudioStore = create<StudioStore>((set, get) => ({
+  initialized: false,
+  booting: false,
+  bootError: null,
+  view: "er",
+  tables: [],
+  routes: [],
+  policies: {},
+  actors: [],
+  activeActorId: "actor_bypass",
+  tokenMode: "valid",
+  activeToken: null,
+  tokenError: null,
+  rowCounts: {},
+  traces: [],
+  traceOpen: false,
+  snapshots: [],
+  dbSize: 0,
+  lastSavedAt: null,
+  lastSaveError: null,
+  workspaceCreatedAt: nowIso(),
+  dbRevision: 0,
+  dataRevision: 0,
+  selectedTableId: "tbl_users",
+  selectedRouteId: "courses_list",
+  swStatus: { supported: true, registered: false, controlled: false },
+  navCollapsed: false,
+  lastApiResponse: null,
+  lastIdorResult: null,
+  runnerDrafts: {},
+  externalTarget: null,
+  language: "en",
+  undoStack: [],
+  redoStack: [],
+  backups: [],
+
+  initialize: async () => {
+    if (initializePromise) return initializePromise;
+    initializePromise = (async () => {
+      set({ booting: true, bootError: null });
+      const swPromise = prepareServiceWorker();
+      try {
+        const savedMeta = await loadWorkspaceMeta();
+        const savedBytes = await loadDatabaseBytes();
+        const useSaved = Boolean(savedMeta && savedBytes && savedBytes.byteLength > 0);
+
+        await sqlite.init(useSaved && savedBytes ? savedBytes : undefined);
+
+        let meta: WorkspaceMeta;
+        let migratedShowcase = false;
+        if (useSaved && savedMeta) {
+          meta = normalizeMeta(savedMeta);
+          // Workspaces saved before the showcase gallery existed gain the
+          // table for real: schema in meta, DDL in SQLite, demo rows, routes,
+          // and any policy keys the saved workspace never had.
+          // Length guard: a deliberately blanked workspace (0 tables) must
+          // never resurrect the showcase table on reload.
+          // Only migrate into a CourseHub-shaped workspace: showcase rows
+          // reference users/courses, so a workspace where either was deleted
+          // must skip the migration instead of failing to boot.
+          const hasCoreTables =
+            savedMeta.tables?.some((table) => table.name === "users") &&
+            savedMeta.tables?.some((table) => table.name === "courses");
+          if (
+            savedMeta.tables &&
+            savedMeta.tables.length > 0 &&
+            hasCoreTables &&
+            !savedMeta.tables.some((table) => table.name === "showcase")
+          ) {
+            const showcase = starterTables().find((table) => table.name === "showcase");
+            if (showcase) {
+              try {
+                await sqlite.execScript(buildDatabaseDDL([showcase], "sqlite"));
+                await seedShowcaseRows(sqlite);
+                const existingRouteIds = new Set(meta.routes.map((route) => route.id));
+                const savedPolicies = savedMeta.policies ?? {};
+                const policies = { ...meta.policies };
+                for (const [key, effect] of Object.entries(buildDefaultPolicies([showcase]))) {
+                  if (!(key in savedPolicies)) policies[key] = effect;
+                }
+                const demoOverrides: [string, PolicyEffect][] = [
+                  [policyKey("guest", "showcase", "read"), "ALLOW_ALL"],
+                  [policyKey("user", "showcase", "read"), "ALLOW_ALL"],
+                  [policyKey("user", "showcase", "create"), "ALLOW_ALL"],
+                  [policyKey("user", "showcase", "update"), "OWN_ONLY"],
+                  [policyKey("user", "showcase", "delete"), "OWN_ONLY"],
+                ];
+                for (const [key, effect] of demoOverrides) {
+                  if (!(key in savedPolicies)) policies[key] = effect;
+                }
+                meta = {
+                  ...meta,
+                  tables: [...meta.tables, showcase],
+                  routes: [
+                    ...meta.routes,
+                    ...starterRoutes([showcase]).filter((route) => !existingRouteIds.has(route.id)),
+                  ],
+                  policies,
+                };
+                migratedShowcase = true;
+              } catch {
+                // Never brick boot on a migration: drop the partial table
+                // and continue with the workspace exactly as saved.
+                try {
+                  await sqlite.execScript(`DROP TABLE IF EXISTS ${quoteIdent("showcase")};`);
+                } catch {
+                  // Best effort cleanup.
+                }
+              }
+            }
+          }
+        } else {
+          // A stale binary without metadata (or vice versa) must not leak into
+          // the starter workspace.
+          if (savedBytes) await sqlite.reset();
+          meta = await seedStarterWorkspace(sqlite);
+          await saveWorkspaceMeta(meta);
+          const seededBytes = await sqlite.exportDb();
+          await saveDatabaseBytes(seededBytes);
+          set({ dbSize: seededBytes.byteLength, lastSavedAt: nowIso() });
+        }
+
+        set({
+          tables: meta.tables,
+          routes: meta.routes,
+          policies: meta.policies,
+          actors: meta.actors,
+          activeActorId: meta.activeActorId,
+          tokenMode: meta.tokenMode,
+          workspaceCreatedAt: meta.createdAt,
+          initialized: true,
+          booting: false,
+          selectedRouteId: preferredRouteId(meta.routes),
+          selectedTableId: meta.tables.find((table) => table.name === "users")?.id ?? meta.tables[0]?.id ?? null,
+        });
+
+        const bytes = await sqlite.exportDb();
+        set({ dbSize: bytes.byteLength, lastSavedAt: nowIso() });
+        if (migratedShowcase) {
+          await saveDatabaseBytes(bytes);
+          await saveWorkspaceMeta(meta);
+        }
+        await get().generateToken();
+        // Heal any tables created by raw SQL in earlier sessions into the
+        // studio schema, then load the persistent backup list.
+        await syncSchemaFromDb();
+        await get().refreshRowCounts();
+        await get().refreshSnapshots();
+        await get().refreshBackups();
+        try {
+          const hist = await loadHistory();
+          const fix = (list: UndoEntry[]) =>
+            list
+              .filter(validUndoEntry)
+              .map((entry) => ({
+                ...entry,
+                before: { ...entry.before, bytes: normalizeLoadedBytes(entry.before.bytes) },
+                after: { ...entry.after, bytes: normalizeLoadedBytes(entry.after.bytes) },
+              }));
+          set({ undoStack: fix(hist.undo).slice(-UNDO_LIMIT), redoStack: fix(hist.redo) });
+        } catch {
+          // No readable history yet — start with empty stacks.
+        }
+
+        startMockBridge(
+          buildContextWithCapture,
+          (response, request) => useStudioStore.getState().recordApiResult(response, request),
+        );
+
+        const swStatus = await swPromise;
+        set({ swStatus });
+      } catch (error) {
+        initializePromise = null;
+        set({
+          booting: false,
+          bootError: error instanceof Error ? error.message : String(error),
+        });
+      }
+    })();
+    return initializePromise;
+  },
+
+  generateToken: async () => {
+    const { actors, activeActorId, tokenMode } = get();
+    const actor = actors.find((candidate) => candidate.id === activeActorId);
+    // Guest and the bypass actor never carry a token: bypass needs none.
+    if (!actor || actor.role === "guest" || isBypassActor(actor)) {
+      set({ activeToken: null, tokenError: null });
+      return null;
+    }
+    try {
+      const token = await createActorToken(actor, tokenMode);
+      set({ activeToken: token, tokenError: null });
+      return token;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      set({ activeToken: null, tokenError: message });
+      return null;
+    }
+  },
+
+  setView: (view) => set({ view }),
+  setSelectedTableId: (selectedTableId) => set({ selectedTableId }),
+  setSelectedRouteId: (selectedRouteId) => set({ selectedRouteId }),
+  setTraceOpen: (traceOpen) => set({ traceOpen }),
+  setNavCollapsed: (navCollapsed) => set({ navCollapsed }),
+  clearTraces: () => set({ traces: [] }),
+
+  setActiveActor: async (id) => {
+    const { actors } = get();
+    const actor = actors.find((candidate) => candidate.id === id);
+    if (!actor) return;
+    set({ activeActorId: id });
+    await get().generateToken();
+    scheduleMetaSave();
+  },
+
+  setTokenMode: async (tokenMode) => {
+    set({ tokenMode });
+    await get().generateToken();
+    scheduleMetaSave();
+  },
+
+  addActor: async (input) => {
+    const actor: Actor = {
+      ...input,
+      id: makeId("actor"),
+      builtIn: false,
+    };
+    const undoBefore = await captureWorkspace().catch(() => null);
+    set((state) => ({ actors: [...state.actors, actor], activeActorId: actor.id }));
+    await get().generateToken();
+    scheduleMetaSave();
+    if (undoBefore) await pushUndo(toastText().actorAdded, undoBefore);
+    toast(toastText().actorAdded, { description: fill(toastText().actorAddedDesc, { name: actor.name }), variant: "success" });
+  },
+
+  removeActor: (id) => {
+    const beforePromise = captureWorkspace().catch(() => null);
+    const { actors, activeActorId } = get();
+    const actor = actors.find((candidate) => candidate.id === id);
+    if (!actor || actor.builtIn) return;
+    const nextActors = actors.filter((candidate) => candidate.id !== id);
+    set({
+      actors: nextActors,
+      activeActorId:
+        activeActorId === id
+          ? nextActors.find((candidate) => candidate.role === BYPASS_ROLE)?.id ?? nextActors[0]?.id ?? "actor_bypass"
+          : activeActorId,
+    });
+    void get().generateToken();
+    scheduleMetaSave();
+    void beforePromise.then((before) => {
+      if (before) return pushUndo(toastText().actorRemoved, before);
+    });
+  },
+
+  setPolicy: (role, table, action, effect) => {
+    const beforePromise = captureWorkspace().catch(() => null);
+    set((state) => ({
+      policies: { ...state.policies, [policyKey(role, table, action)]: effect },
+    }));
+    scheduleMetaSave();
+    void beforePromise.then((before) => {
+      if (before) return pushUndo(`${role} × ${table} × ${action}`, before);
+    });
+  },
+
+  generateCrud: (tableId) => {
+    const state = get();
+    const table = state.tables.find((candidate) => candidate.id === tableId);
+    if (!table) return 0;
+    const beforePromise = captureWorkspace().catch(() => null);
+    let added = 0;
+    const nextRoutes = [...state.routes];
+    const definitions: {
+      method: HttpMethod;
+      path: string;
+      kind: ApiRoute["kind"];
+    }[] = [
+      { method: "GET", path: `/${table.name}`, kind: "list" },
+      { method: "GET", path: `/${table.name}/:id`, kind: "find" },
+      { method: "POST", path: `/${table.name}`, kind: "create" },
+      { method: "PUT", path: `/${table.name}/:id`, kind: "replace" },
+      { method: "PATCH", path: `/${table.name}/:id`, kind: "patch" },
+      { method: "DELETE", path: `/${table.name}/:id`, kind: "delete" },
+    ];
+    for (const definition of definitions) {
+      if (
+        nextRoutes.some(
+          (route) =>
+            route.table === table.name && route.method === definition.method && route.path === definition.path,
+        )
+      ) {
+        continue;
+      }
+      nextRoutes.push({
+        id: makeId("route"),
+        table: table.name,
+        parentTable: null,
+        parentForeignKey: null,
+        hiddenFields: [],
+        latencyMs: 45,
+        fault: "none",
+        enabled: true,
+        ...definition,
+      });
+      added += 1;
+    }
+
+    for (const link of childForeignKeys(state.tables, table.name)) {
+      const path = `/${table.name}/:id/${link.table.name}`;
+      if (!nextRoutes.some((route) => route.path === path)) {
+        nextRoutes.push({
+          id: makeId("route"),
+          method: "GET",
+          path,
+          table: link.table.name,
+          kind: "nested-list",
+          parentTable: table.name,
+          parentForeignKey: link.column.name,
+          hiddenFields: [],
+          latencyMs: 45,
+          fault: "none",
+          enabled: true,
+        });
+        added += 1;
+      }
+    }
+
+    set({ routes: nextRoutes });
+    scheduleMetaSave();
+    void beforePromise.then((before) => {
+      if (before) return pushUndo(toastText().crudGenerated, before);
+    });
+    if (added > 0) {
+      toast(toastText().crudGenerated, {
+        description: fill(toastText().crudDesc, { count: added, table: table.name }),
+        variant: "success",
+      });
+    }
+    return added;
+  },
+
+  addRoute: (route) => {
+    const beforePromise = captureWorkspace().catch(() => null);
+    const id = makeId("route");
+    const normalizedPath = route.path.startsWith("/") ? route.path : `/${route.path}`;
+    set((state) => ({
+      routes: [...state.routes, { ...route, id, path: normalizedPath }],
+    }));
+    scheduleMetaSave();
+    void beforePromise.then((before) => {
+      if (before) return pushUndo(`${route.method} ${normalizedPath}`, before);
+    });
+    return id;
+  },
+
+  updateRoute: (id, patch) => {
+    set((state) => ({
+      routes: state.routes.map((route) => (route.id === id ? { ...route, ...patch } : route)),
+    }));
+    scheduleMetaSave();
+  },
+
+  removeRoute: (id) => {
+    const beforePromise = captureWorkspace().catch(() => null);
+    set((state) => {
+      const runnerDrafts = { ...state.runnerDrafts };
+      delete runnerDrafts[id];
+      return {
+        routes: state.routes.filter((route) => route.id !== id),
+        runnerDrafts,
+      };
+    });
+    scheduleMetaSave();
+    toast(toastText().endpointRemoved);
+    void beforePromise.then((before) => {
+      if (before) return pushUndo(toastText().endpointRemoved, before);
+    });
+  },
+
+  setExternalTarget: (target) => set({ externalTarget: target }),
+
+  setLanguage: (language) => {
+    set({ language });
+    try {
+      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+    } catch {
+      // Storage unavailable (private mode) — language still applies for the session.
+    }
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = language;
+      document.documentElement.dataset.lang = language;
+    }
+  },
+
+  setRunnerDraft: (routeId, patch) => {
+    set((state) => ({
+      runnerDrafts: {
+        ...state.runnerDrafts,
+        [routeId]: { ...(state.runnerDrafts[routeId] ?? ({} as RunnerDraft)), ...patch },
+      },
+    }));
+  },
+
+  applyTableDraft: async (original, draft) => {
+    const state = get();
+    const comparisonTables = state.tables.map((table) => (table.id === original?.id ? draft : table));
+    const errors = validateTableSchema(draft, comparisonTables);
+    if (errors.length > 0) {
+      toast(toastText().schemaRejected, { description: errors[0], variant: "error" });
+      return errors[0];
+    }
+
+    const undoBefore = await captureWorkspace().catch(() => null);
+    try {
+      let nextTables = state.tables;
+      let nextPolicies = state.policies;
+      let nextRoutes = state.routes;
+
+      if (original) {
+        await takeBackup(`Before migration: ${draft.name}`);
+      }
+      if (!original) {
+        await sqlite.execScript(buildCreateTable(draft));
+        nextTables = [...state.tables, draft];
+        nextPolicies = mergePolicies(buildDefaultPolicies(nextTables), state.policies);
+      } else {
+        const renamed = original.name !== draft.name;
+        const ddlChanged = ddlSignature(original) !== ddlSignature(draft);
+
+        if (ddlChanged) {
+          for (const link of childForeignKeys(state.tables, original.name)) {
+            const referenced = original.columns.find(
+              (column) => column.name === link.column.foreignKey?.column,
+            );
+            if (!referenced) continue;
+            const next = draft.columns.find((column) => column.id === referenced.id);
+            if (!next) {
+              const message = `Cannot drop "${referenced.name}": ${link.table.name}.${link.column.name} references it.`;
+              toast(toastText().schemaRejected, { description: message, variant: "error" });
+              return message;
+            }
+            if (next.name !== referenced.name) {
+              const message = `Cannot rename referenced key "${referenced.name}". Update the child relationship first.`;
+              toast(toastText().schemaRejected, { description: message, variant: "error" });
+              return message;
+            }
+          }
+        }
+
+        if (renamed) {
+          await sqlite.exec(buildRenameTable(original.name, draft.name));
+        }
+        if (ddlChanged) {
+          const source = renamed ? { ...original, name: draft.name } : original;
+          const plan = buildRebuildPlan(source, draft);
+          await sqlite.migrate(plan.statements);
+        }
+
+        nextTables = state.tables.map((table) => {
+          if (table.id === original.id) return draft;
+          return {
+            ...table,
+            columns: table.columns.map((column) =>
+              column.foreignKey?.table === original.name
+                ? { ...column, foreignKey: { ...column.foreignKey, table: draft.name } }
+                : column,
+            ),
+          };
+        });
+
+        nextPolicies = state.policies;
+        if (renamed) {
+          nextPolicies = Object.fromEntries(
+            Object.entries(state.policies).map(([key, effect]) => {
+              const parts = key.split("::");
+              if (parts[1] === original.name) parts[1] = draft.name;
+              return [parts.join("::"), effect];
+            }),
+          );
+        }
+        nextPolicies = mergePolicies(buildDefaultPolicies(nextTables), nextPolicies);
+        nextRoutes = state.routes.map((route) => ({
+          ...route,
+          table: route.table === original.name ? draft.name : route.table,
+          parentTable: route.parentTable === original.name ? draft.name : route.parentTable,
+          path: renamed ? replacePathSegment(route.path, original.name, draft.name) : route.path,
+        }));
+      }
+
+      set((previous) => ({
+        tables: nextTables,
+        policies: nextPolicies,
+        routes: nextRoutes,
+        selectedTableId: draft.id,
+        dbRevision: previous.dbRevision + 1,
+        dataRevision: previous.dataRevision + 1,
+      }));
+      await get().refreshRowCounts();
+      scheduleDbSave();
+      scheduleMetaSave();
+      toast(original ? toastText().schemaUpdated : toastText().tableCreated, {
+        description: fill(toastText().schemaLiveDesc, { table: draft.name }),
+        variant: "success",
+      });
+      if (undoBefore) {
+        await pushUndo(original ? toastText().schemaUpdated : toastText().tableCreated, undoBefore);
+      }
+      return null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast(toastText().migrationFailed, { description: message, variant: "error" });
+      return message;
+    }
+  },
+
+  dropTable: async (tableId) => {
+    const state = get();
+    const table = state.tables.find((candidate) => candidate.id === tableId);
+    if (!table) return "Table not found.";
+    const links = childForeignKeys(state.tables, table.name);
+    if (links.length > 0) {
+      const message = `${links
+        .map((link) => `${link.table.name}.${link.column.name}`)
+        .join(", ")} still reference ${table.name}. Remove those relationships first.`;
+      toast(toastText().cannotDrop, { description: message, variant: "error" });
+      return message;
+    }
+    const undoBefore = await captureWorkspace().catch(() => null);
+    try {
+      await takeBackup(`Before drop: ${table.name}`);
+      await sqlite.execScript(`DROP TABLE ${quoteIdent(table.name)};`);
+      const tables = state.tables.filter((candidate) => candidate.id !== tableId);
+      const routes = state.routes.filter(
+        (route) => route.table !== table.name && route.parentTable !== table.name,
+      );
+      const policies = Object.fromEntries(
+        Object.entries(state.policies).filter(([key]) => key.split("::")[1] !== table.name),
+      );
+      set((previous) => ({
+        tables,
+        routes,
+        policies,
+        selectedTableId: tables[0]?.id ?? null,
+        dbRevision: previous.dbRevision + 1,
+        dataRevision: previous.dataRevision + 1,
+      }));
+      await get().refreshRowCounts();
+      scheduleDbSave();
+      scheduleMetaSave();
+      toast(toastText().tableDropped, { description: fill(toastText().tableDroppedDesc, { table: table.name }), variant: "success" });
+      if (undoBefore) await pushUndo(toastText().tableDropped, undoBefore);
+      return null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast(toastText().dropFailed, { description: message, variant: "error" });
+      return message;
+    }
+  },
+
+  addRelationship: async (childTableId, childColumnId, parentTable, parentColumn, onDelete) => {
+    const state = get();
+    const child = state.tables.find((candidate) => candidate.id === childTableId);
+    const parent = state.tables.find((candidate) => candidate.name === parentTable);
+    if (!child || !parent) return "Table not found.";
+    if (!parent.columns.some((column) => column.name === parentColumn)) {
+      return "Parent column not found.";
+    }
+    const column = child.columns.find((candidate) => candidate.id === childColumnId);
+    if (!column) return "Child column not found.";
+    if (onDelete === "SET NULL" && column.notNull) {
+      return "SET NULL requires a nullable column.";
+    }
+    const draft: TableSchema = {
+      ...child,
+      columns: child.columns.map((candidate) =>
+        candidate.id === childColumnId
+          ? {
+              ...candidate,
+              foreignKey: { table: parentTable, column: parentColumn, onDelete },
+            }
+          : candidate,
+      ),
+    };
+    return get().applyTableDraft(child, draft);
+  },
+
+  setTablePosition: (id, position) => {
+    set((state) => ({
+      tables: state.tables.map((table) => (table.id === id ? { ...table, position } : table)),
+    }));
+    scheduleMetaSave();
+  },
+
+  refreshRowCounts: async () => {
+    const state = get();
+    if (!state.initialized) return;
+    const counts = await rowCountsFor(state.tables);
+    set({ rowCounts: counts });
+  },
+
+  seedRows: async (tableName, count = 3) => {
+    const state = get();
+    const table = state.tables.find((candidate) => candidate.name === tableName);
+    if (!table) return "Table not found.";
+    const pk = primaryKeyOf(table);
+    if (!pk) return "A primary key is required.";
+
+    const undoBefore = await captureWorkspace().catch(() => null);
+    try {
+      for (let index = 0; index < count; index += 1) {
+        const base = samplePayload(table, "create");
+        for (const column of table.columns) {
+          if (column.primaryKey && column.autoIncrement) continue;
+          if (column.primaryKey && !column.autoIncrement) {
+            if (column.transform === "uuid") continue;
+            base[column.name] = `${table.name}_${Date.now()}_${index}`;
+            continue;
+          }
+          if (column.foreignKey) {
+            const parent = state.tables.find((candidate) => candidate.name === column.foreignKey?.table);
+            if (!parent) continue;
+            const parentPk = primaryKeyOf(parent);
+            if (!parentPk) continue;
+            const parentRows = await sqlite.exec(
+              `SELECT ${quoteIdent(parentPk.name)} AS id FROM ${quoteIdent(parent.name)} LIMIT 100`,
+            );
+            const ids = parentRows.rows.map((row) => row.id).filter((value) => value !== null);
+            if (ids.length === 0) {
+              return `Cannot seed ${table.name}: parent table ${parent.name} is empty.`;
+            }
+            if (column.foreignKey.onDelete === "SET NULL" && index % 4 === 0) {
+              base[column.name] = null;
+            } else {
+              base[column.name] = ids[Math.floor(Math.random() * ids.length)];
+            }
+            continue;
+          }
+          if (column.unique) {
+            const current = String(base[column.name] ?? "");
+            base[column.name] =
+              column.validation.email || current.includes("@")
+                ? `seed.${Date.now()}.${index}@coursehub.dev`
+                : `${current || column.name}-${Date.now()}-${index}`;
+          }
+          if (column.name === "title" || column.name === "name") {
+            base[column.name] = `${String(base[column.name] ?? "Sample")} #${index + 1}`;
+          }
+        }
+
+        const prepared = await prepareRecord(table, base, "create");
+        if (prepared.issues.length > 0) {
+          return prepared.issues[0]?.message ?? "Generated row failed validation.";
+        }
+        const columns = Object.keys(prepared.values);
+        const sql = columns.length
+          ? `INSERT INTO ${quoteIdent(table.name)} (${columns
+              .map(quoteIdent)
+              .join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`
+          : `INSERT INTO ${quoteIdent(table.name)} DEFAULT VALUES`;
+        await sqlite.exec(sql, columns.map((column) => prepared.values[column]));
+      }
+      await get().refreshRowCounts();
+      set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
+      scheduleDbSave();
+      toast(toastText().rowsSeeded, {
+        description: fill(toastText().seededDesc, { count, table: table.name }),
+        variant: "success",
+      });
+      if (undoBefore) await pushUndo(toastText().rowsSeeded, undoBefore);
+      return null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast(toastText().seedFailed, { description: message, variant: "error" });
+      return message;
+    }
+  },
+
+  insertRow: async (tableName, values) => {
+    const state = get();
+    const table = state.tables.find((candidate) => candidate.name === tableName);
+    if (!table) return "Table not found.";
+    const undoBefore = await captureWorkspace().catch(() => null);
+    try {
+      // Same pipeline as an API create: Zod validation, type coercion,
+      // transforms, and hashing — but driven by the manual data form.
+      const prepared = await prepareRecord(table, values, "create");
+      if (prepared.issues.length > 0) {
+        return prepared.issues[0]?.message ?? "Row failed validation.";
+      }
+      const columns = Object.keys(prepared.values);
+      const sql = columns.length
+        ? `INSERT INTO ${quoteIdent(table.name)} (${columns
+            .map(quoteIdent)
+            .join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`
+        : `INSERT INTO ${quoteIdent(table.name)} DEFAULT VALUES`;
+      await sqlite.exec(sql, columns.map((column) => prepared.values[column]));
+      await get().refreshRowCounts();
+      set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
+      scheduleDbSave();
+      pushTrace(traceForSql(sql, "ok", `Inserted row into ${table.name}`));
+      toast(toastText().rowAdded, { description: fill(toastText().rowAddedDesc, { table: table.name }), variant: "success" });
+      if (undoBefore) await pushUndo(toastText().rowAdded, undoBefore);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  },
+
+  clearAllData: async () => {
+    const state = get();
+    if (state.tables.length === 0) return "No tables to clear.";
+    const deletes = state.tables.map((table) => `DELETE FROM ${quoteIdent(table.name)};`).join("\n");
+    // FK enforcement would block parent-first deletes under RESTRICT, so the
+    // wipe runs in one script with enforcement paused, then restored.
+    const script = ["PRAGMA foreign_keys = OFF;", "BEGIN TRANSACTION;", deletes, "COMMIT;", "PRAGMA foreign_keys = ON;"].join("\n");
+    const undoBefore = await captureWorkspace().catch(() => null);
+    await takeBackup("Before clear rows");
+    try {
+      await sqlite.execScript(script);
+    } catch (error) {
+      try {
+        await sqlite.execScript("ROLLBACK;");
+      } catch {
+        // No transaction was open — nothing to roll back.
+      }
+      try {
+        await sqlite.exec("PRAGMA foreign_keys = ON;");
+      } catch {
+        // Best effort: the next boot re-applies the pragma anyway.
+      }
+      return error instanceof Error ? error.message : String(error);
+    }
+    await get().refreshRowCounts();
+    set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
+    scheduleDbSave();
+    pushTrace(
+      traceForSql(
+        state.tables.map((table) => `DELETE FROM ${quoteIdent(table.name)}`).join("; "),
+        "ok",
+        `Cleared all rows from ${state.tables.length} table(s)`,
+      ),
+    );
+    if (undoBefore) await pushUndo(UI_TEXT[get().language].dataStudio.rowsClearedTitle, undoBefore);
+    return null;
+  },
+
+  clearEverything: async () => {
+    const state = get();
+    const drops = state.tables.map((table) => `DROP TABLE IF EXISTS ${quoteIdent(table.name)};`).join("\n");
+    const script = [
+      "PRAGMA foreign_keys = OFF;",
+      ...(drops ? [drops] : []),
+      "PRAGMA foreign_keys = ON;",
+    ].join("\n");
+    const undoBefore = await captureWorkspace().catch(() => null);
+    await takeBackup("Before clear everything");
+    try {
+      await sqlite.execScript(script);
+    } catch (error) {
+      try {
+        await sqlite.exec("PRAGMA foreign_keys = ON;");
+      } catch {
+        // Best effort: the next boot re-applies the pragma anyway.
+      }
+      return error instanceof Error ? error.message : String(error);
+    }
+    await get().refreshRowCounts();
+    set((previous) => ({
+      tables: [],
+      routes: [],
+      policies: {},
+      rowCounts: {},
+      selectedTableId: null,
+      selectedRouteId: null,
+      runnerDrafts: {},
+      lastApiResponse: null,
+      lastIdorResult: null,
+      dataRevision: previous.dataRevision + 1,
+      dbRevision: previous.dbRevision + 1,
+    }));
+    scheduleMetaSave();
+    scheduleDbSave();
+    pushTrace(
+      traceForSql(
+        state.tables.map((table) => `DROP TABLE IF EXISTS ${quoteIdent(table.name)}`).join("; ") ||
+          "DROP TABLE (workspace already empty)",
+        "ok",
+        "Cleared everything: all tables, routes, and policies removed",
+      ),
+    );
+    if (undoBefore) await pushUndo(UI_TEXT[get().language].dataStudio.workspaceClearedTitle, undoBefore);
+    return null;
+  },
+
+  deleteRow: async (tableName, pkValue) => {
+    const state = get();
+    const table = state.tables.find((candidate) => candidate.name === tableName);
+    const pk = table ? primaryKeyOf(table) : null;
+    if (!table || !pk) return "Table not found.";
+    const sql = `DELETE FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(pk.name)} = ?`;
+    const undoBefore = await captureWorkspace().catch(() => null);
+    try {
+      await sqlite.exec(sql, [pkValue]);
+      await get().refreshRowCounts();
+      set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
+      scheduleDbSave();
+      pushTrace(traceForSql(sql, "ok", `Deleted ${table.name} ${String(pkValue)}`));
+      toast(toastText().rowDeleted, {
+        description: fill(toastText().rowDeletedDesc, { table: table.name, pk: String(pkValue) }),
+        variant: "success",
+      });
+      if (undoBefore) await pushUndo(toastText().rowDeleted, undoBefore);
+      return null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      pushTrace(traceForSql(sql, "error", message));
+      toast(toastText().deleteBlocked, { description: message, variant: "error" });
+      return message;
+    }
+  },
+
+  runSql: async (sql) => {
+    const trimmed = sql.trim();
+    if (!trimmed) return { error: "SQL is empty." };
+    if (/pragma\s+foreign_keys\s*=\s*(off|0|false)/i.test(trimmed)) {
+      await sqlite.exec("PRAGMA foreign_keys = ON;");
+      return { error: "Backend Studio keeps PRAGMA foreign_keys = ON. The request was reverted." };
+    }
+    const undoBefore = await captureWorkspace().catch(() => null);
+    if (/(^|;)\s*(create|drop|alter)\b/i.test(trimmed)) {
+      await takeBackup(`Before SQL DDL: ${trimmed.slice(0, 48)}`);
+    }
+    try {
+      // Accept MySQL-flavoured SQL people paste from tutorials: translate the
+      // dialect surface SQLite rejects (AUTO_INCREMENT, VARCHAR(n), ENUM...)
+      // before executing, then run multi-statement scripts as one script.
+      const translated = translateMysqlToSqlite(trimmed);
+      const statements = splitSqlStatements(translated);
+      let result: QueryResult;
+      if (statements.length <= 1) {
+        result = await sqlite.exec(translated);
+      } else {
+        const scriptResult = await sqlite.execScript(translated);
+        const last = statements[statements.length - 1];
+        const lastKeyword = firstKeyword(last);
+        result =
+          lastKeyword === "SELECT" || lastKeyword === "WITH" || lastKeyword === "PRAGMA"
+            ? await sqlite.exec(last)
+            : scriptResult;
+      }
+      const WRITE_KEYWORDS = new Set(["INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "REPLACE", "VACUUM"]);
+      const isWrite = statements.some((statement) => WRITE_KEYWORDS.has(firstKeyword(statement)));
+      // Hand-written DDL/DML lands in the studio schema too (new tables get
+      // inferred columns + CRUD routes; dropped ones disappear everywhere).
+      const schemaSynced = await syncSchemaFromDb();
+      if (isWrite || schemaSynced) {
+        await get().refreshRowCounts();
+        set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
+        scheduleDbSave();
+      }
+      if (undoBefore) await pushUndo(toastText().sqlChanged, undoBefore);
+      pushTrace(
+        traceForSql(
+          trimmed,
+          "ok",
+          isWrite ? "Raw SQL mutation" : "Raw SQL query",
+          `${result.rows.length} row(s) · ${result.durationMs}ms`,
+        ),
+      );
+      return { result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      pushTrace(traceForSql(trimmed, "error", message));
+      return { error: message };
+    }
+  },
+
+  saveSnapshot: async (name) => {
+    const state = get();
+    try {
+      const bytes = await sqlite.exportDb();
+      const rowCount = Object.values(state.rowCounts).reduce((sum, count) => sum + count, 0);
+      const snapshot = {
+        id: makeId("snap"),
+        name: name.trim() || `Checkpoint ${new Date().toLocaleTimeString()}`,
+        createdAt: nowIso(),
+        size: bytes.byteLength,
+        tableCount: state.tables.length,
+        rowCount,
+        bytes,
+        workspace: currentMeta(state),
+      };
+      await saveSnapshotRecord(snapshot);
+      await get().refreshSnapshots();
+      toast(toastText().snapshotSaved, {
+        description: `${snapshot.name} · ${(bytes.byteLength / 1024).toFixed(1)} KB`,
+        variant: "success",
+      });
+    } catch (error) {
+      toast(toastText().snapshotFailed, {
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      });
+    }
+  },
+
+  restoreSnapshot: async (id) => {
+    const snapshot = await getSnapshot(id);
+    if (!snapshot) {
+      toast(toastText().snapshotMissing, { variant: "error" });
+      return;
+    }
+    const undoBefore = await captureWorkspace().catch(() => null);
+    invalidatePersistence();
+    try {
+      await sqlite.importDb(snapshot.bytes);
+      const meta = normalizeMeta(snapshot.workspace);
+      set({
+        tables: meta.tables,
+        routes: meta.routes,
+        policies: meta.policies,
+        actors: meta.actors,
+        activeActorId: meta.activeActorId,
+        tokenMode: meta.tokenMode,
+        workspaceCreatedAt: meta.createdAt,
+        dbSize: snapshot.bytes.byteLength,
+        dbRevision: get().dbRevision + 1,
+        dataRevision: get().dataRevision + 1,
+        lastSavedAt: nowIso(),
+      });
+      await get().generateToken();
+      await get().refreshRowCounts();
+      await saveWorkspaceMeta(currentMeta(get()));
+      await saveDatabaseBytes(snapshot.bytes);
+      toast(toastText().snapshotRestored, {
+        description: `${snapshot.name} · database + workspace metadata.`,
+        variant: "success",
+      });
+      if (undoBefore) await pushUndo(toastText().snapshotRestored, undoBefore);
+    } catch (error) {
+      toast(toastText().restoreFailed, {
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      });
+    }
+  },
+
+  deleteSnapshot: async (id) => {
+    await deleteSnapshotRecord(id);
+    await get().refreshSnapshots();
+    toast(toastText().snapshotDeleted);
+  },
+
+  refreshSnapshots: async () => {
+    try {
+      set({ snapshots: await listSnapshots() });
+    } catch {
+      set({ snapshots: [] });
+    }
+  },
+
+  resetWorkspace: async () => {
+    const undoBefore = await captureWorkspace().catch(() => null);
+    await takeBackup("Before reset");
+    invalidatePersistence();
+    try {
+      await clearWorkspace();
+      await sqlite.reset();
+      const meta = await seedStarterWorkspace(sqlite);
+      await saveWorkspaceMeta(meta);
+      const bytes = await sqlite.exportDb();
+      await saveDatabaseBytes(bytes);
+      set({
+        tables: meta.tables,
+        routes: meta.routes,
+        policies: meta.policies,
+        actors: meta.actors,
+        activeActorId: meta.activeActorId,
+        tokenMode: meta.tokenMode,
+        workspaceCreatedAt: meta.createdAt,
+        snapshots: [],
+        traces: [],
+        undoStack: [],
+        redoStack: [],
+        runnerDrafts: {},
+        lastApiResponse: null,
+        lastIdorResult: null,
+        dbSize: bytes.byteLength,
+        lastSavedAt: nowIso(),
+        lastSaveError: null,
+        dbRevision: get().dbRevision + 1,
+        dataRevision: get().dataRevision + 1,
+        selectedTableId: meta.tables[0]?.id ?? null,
+        selectedRouteId: preferredRouteId(meta.routes),
+      });
+      await get().generateToken();
+      await get().refreshRowCounts();
+      toast(toastText().workspaceReset, {
+        description: toastText().workspaceResetDesc,
+        variant: "success",
+      });
+      // The reset itself stays undoable: one Undo brings the old workspace back.
+      if (undoBefore) await pushUndo(toastText().workspaceReset, undoBefore);
+    } catch (error) {
+      toast(toastText().resetFailed, {
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      });
+    }
+  },
+
+  undo: async () => {
+    const entry = get().undoStack[get().undoStack.length - 1];
+    if (!entry) return;
+    try {
+      await restoreWorkspaceData(entry.before);
+      set((state) => ({
+        undoStack: state.undoStack.slice(0, -1),
+        redoStack: [...state.redoStack, entry],
+      }));
+      persistHistory();
+      toast(toastText().undoDone, { description: entry.label, variant: "success" });
+    } catch (error) {
+      toast(toastText().undoFailed, {
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      });
+    }
+  },
+
+  redo: async () => {
+    const entry = get().redoStack[get().redoStack.length - 1];
+    if (!entry) return;
+    try {
+      await restoreWorkspaceData(entry.after);
+      set((state) => ({
+        redoStack: state.redoStack.slice(0, -1),
+        undoStack: [...state.undoStack, entry],
+      }));
+      persistHistory();
+      toast(toastText().redoDone, { description: entry.label, variant: "success" });
+    } catch (error) {
+      toast(toastText().redoFailed, {
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      });
+    }
+  },
+
+  refreshBackups: async () => {
+    try {
+      set({ backups: await listBackups() });
+    } catch {
+      set({ backups: [] });
+    }
+  },
+
+  backupNow: async () => {
+    await takeBackup(`Manual backup ${new Date().toLocaleTimeString()}`);
+    toast(toastText().backupDone, { variant: "success" });
+  },
+
+  restoreBackup: async (id) => {
+    const backup = await getBackup(id);
+    if (!backup) {
+      toast(toastText().snapshotMissing, { variant: "error" });
+      return;
+    }
+    const before = await captureWorkspace().catch(() => null);
+    await takeBackup(`Before restore: ${backup.label}`);
+    try {
+      await restoreWorkspaceData({ bytes: backup.bytes, meta: backup.workspace });
+      if (before) await pushUndo(toastText().backupRestored, before);
+      toast(toastText().backupRestored, { description: backup.label, variant: "success" });
+    } catch (error) {
+      toast(toastText().restoreFailed, {
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      });
+    }
+  },
+
+  deleteBackup: async (id) => {
+    await deleteBackupRecord(id);
+    await get().refreshBackups();
+    toast(toastText().backupDeleted);
+  },
+
+  clearBackups: async () => {
+    await clearBackupsRecord();
+    set({ backups: [] });
+    toast(toastText().backupsCleared);
+  },
+
+  sendApiRequest: async (input) => {
+    const state = get();
+    const activeActor = state.actors.find((candidate) => candidate.id === state.activeActorId);
+    if (state.activeActorId !== "actor_guest" && !isBypassActor(activeActor) && !state.activeToken) {
+      await get().generateToken();
+    }
+    const token = get().activeToken;
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (token) headers.authorization = `Bearer ${token}`;
+    const path = input.path.startsWith("/") ? input.path : `/${input.path}`;
+    const request: MockApiRequest = {
+      method: input.method,
+      path,
+      headers,
+      body: input.body,
+    };
+
+    const onComplete = (response: MockApiResponse, completed: MockApiRequest) =>
+      get().recordApiResult(response, completed);
+
+    if (isServiceWorkerControlled()) {
+      try {
+        const response = await fetch(`/mock-api${path}`, {
+          method: input.method,
+          headers,
+          ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
+        });
+        const requestId = response.headers.get("x-mock-request-id");
+        const cached = requestId ? takeCachedResponse(requestId) : null;
+        if (cached) return cached;
+        if (response.status === 504) {
+          return executeDirectRequest(request, buildContextWithCapture, onComplete);
+        }
+        const parsed = (await response.json().catch(() => ({}))) as unknown;
+        const headersObject: Record<string, string> = {};
+        response.headers.forEach((value, key) => {
+          headersObject[key] = value;
+        });
+        return {
+          status: response.status,
+          statusText: response.statusText,
+          headers: headersObject,
+          body: parsed,
+          sql: [],
+          trace: [],
+          durationMs: toNumber(response.headers.get("x-mock-duration-ms")),
+          mutated: false,
+          mocked: true,
+          transport: "service-worker",
+        };
+      } catch {
+        return executeDirectRequest(request, buildContextWithCapture, onComplete);
+      }
+    }
+    return executeDirectRequest(request, buildContextWithCapture, onComplete);
+  },
+
+  recordApiResult: (response, request) => {
+    if (pendingApiBefore) {
+      const before = pendingApiBefore;
+      pendingApiBefore = null;
+      if (response.mutated) {
+        void pushUndo(`${request.method} ${request.path}`, before);
+      }
+    }
+    const state = get();
+    const actor = state.actors.find((candidate) => candidate.id === state.activeActorId);
+    const persistStep: TraceStep | null = response.mutated
+      ? {
+          id: makeId("trace"),
+          at: nowIso(),
+          phase: "persist",
+          message: "Debounced binary snapshot queued for IndexedDB",
+          status: "ok",
+        }
+      : null;
+    const entry: TraceEntry = {
+      id: makeId("trace"),
+      at: nowIso(),
+      method: request.method,
+      path: request.path,
+      status: response.status,
+      durationMs: response.durationMs,
+      actorName: actor?.name ?? "Unknown actor",
+      actorRole: response.headers["x-actor-role"] ?? actor?.role ?? "guest",
+      steps: persistStep ? [...response.trace, persistStep] : response.trace,
+      sql: response.sql,
+      requestBody: request.body ?? null,
+      responseBody: response.body,
+    };
+    set((previous) => ({
+      traces: [entry, ...previous.traces].slice(0, 80),
+      lastApiResponse: response,
+      dbRevision: response.mutated ? previous.dbRevision + 1 : previous.dbRevision,
+      dataRevision: response.mutated ? previous.dataRevision + 1 : previous.dataRevision,
+    }));
+    if (response.mutated) {
+      void get().refreshRowCounts();
+      scheduleDbSave();
+    }
+  },
+
+  runIdorProbe: async () => {
+    const state = get();
+    let actor = state.actors.find((candidate) => candidate.id === state.activeActorId) ?? null;
+    if (!actor || actor.role !== "user") {
+      const replacement =
+        state.actors.find((candidate) => candidate.id === "actor_bob") ??
+        state.actors.find((candidate) => candidate.role === "user") ??
+        null;
+      if (!replacement) {
+        toast(toastText().idorUnavailable, { description: toastText().idorNoUser, variant: "error" });
+        return null;
+      }
+      await get().setActiveActor(replacement.id);
+      actor = get().actors.find((candidate) => candidate.id === replacement.id) ?? replacement;
+    }
+
+    const table = get().tables.find((candidate) => candidate.name === "courses");
+    if (!table || !table.ownerColumn) {
+      toast(toastText().idorUnavailable, { description: toastText().idorNoOwner, variant: "error" });
+      return null;
+    }
+    const pk = primaryKeyOf(table);
+    if (!pk) {
+      toast(toastText().idorUnavailable, { description: toastText().idorNoPk, variant: "error" });
+      return null;
+    }
+    try {
+      const result = await sqlite.exec(
+        `SELECT * FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(
+          table.ownerColumn,
+        )} IS NOT NULL AND ${quoteIdent(table.ownerColumn)} != ? ORDER BY ${quoteIdent(
+          pk.name,
+        )} DESC LIMIT 1`,
+        [actor.userId],
+      );
+      const record = result.rows[0];
+      if (!record) {
+        toast(toastText().idorSkipped, { description: toastText().idorNoRow });
+        return null;
+      }
+      const id = record[pk.name];
+      const ownerId = record[table.ownerColumn];
+      const response = await get().sendApiRequest({
+        method: "PATCH",
+        path: `/courses/${String(id)}`,
+        body: { title: `IDOR probe ${Date.now()}` },
+      });
+      const safe = response.status === 401 || response.status === 403;
+      const probe: IdorProbeResult = {
+        status: response.status,
+        safe,
+        table: table.name,
+        recordId: id,
+        ownerId,
+        actorName: actor.name,
+        actorRole: actor.role,
+        message: safe
+          ? `Safe: ${actor.name} was blocked from another user's course.`
+          : `Unsafe: ${actor.name} mutated a course owned by user ${String(ownerId)}.`,
+        at: nowIso(),
+      };
+      set({ lastIdorResult: probe });
+      toast(safe ? toastText().idorBlockedTitle : toastText().idorVulnTitle, {
+        description: probe.message,
+        variant: safe ? "success" : "error",
+      });
+      return probe;
+    } catch (error) {
+      toast(toastText().idorFailed, {
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      });
+      return null;
+    }
+  },
+}));
+
+export async function decodeActiveToken(token: string | null) {
+  if (!token) return null;
+  return decodeJwt(token);
+}
+
+export { starterTables };
