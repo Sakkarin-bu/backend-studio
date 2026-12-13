@@ -19,6 +19,7 @@ import type {
   AuthSettings,
   AuthSessionState,
   TestScenario,
+  MiniAppProject,
   ScenarioRunResult,
   StepRunResult,
   TraceEntry,
@@ -137,6 +138,9 @@ interface StudioStore {
   exportDatabaseFile: () => Promise<void>;
   importDatabaseFile: (file: File) => Promise<string | null>;
   importRows: (tableName: string, rows: Record<string, unknown>[]) => Promise<string | null>;
+  miniApps: MiniAppProject[];
+  upsertMiniApp: (project: MiniAppProject) => void;
+  deleteMiniApp: (id: string) => void;
   authSession: AuthSessionState | null;
   setAuthSettings: (patch: Partial<AuthSettings>) => void;
   loginWithPassword: (email: string, password: string) => Promise<string | null>;
@@ -241,6 +245,7 @@ function currentMeta(state: StudioStore): WorkspaceMeta {
     authSettings: state.authSettings,
     scenarios: state.scenarios,
     variables: state.variables,
+    miniApps: state.miniApps,
     createdAt: state.workspaceCreatedAt,
     updatedAt: nowIso(),
   };
@@ -368,6 +373,17 @@ function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
       if (typeof value === "string") variables[key] = value;
     }
   }
+  const miniApps: MiniAppProject[] = (Array.isArray(meta.miniApps) ? meta.miniApps : [])
+    .filter(
+      (project): project is MiniAppProject =>
+        !!project && typeof project === "object" && typeof project.id === "string" && typeof project.html === "string",
+    )
+    .map((project) => ({
+      id: project.id,
+      name: typeof project.name === "string" && project.name ? project.name : "Untitled app",
+      html: project.html,
+      updatedAt: typeof project.updatedAt === "string" ? project.updatedAt : nowIso(),
+    }));
   return {
     version: WORKSPACE_VERSION,
     tables,
@@ -379,6 +395,7 @@ function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
     authSettings: resolveAuthSettings(meta.authSettings),
     scenarios,
     variables,
+    miniApps,
     createdAt: meta.createdAt ?? nowIso(),
     updatedAt: meta.updatedAt ?? nowIso(),
   };
@@ -574,6 +591,7 @@ async function restoreWorkspaceData(snap: WorkspaceSnapshotData): Promise<void> 
     authSettings: meta.authSettings,
     scenarios: meta.scenarios,
     variables: meta.variables,
+    miniApps: meta.miniApps,
     lastScenarioRun: null,
     scenarioRunning: false,
     workspaceCreatedAt: meta.createdAt,
@@ -793,6 +811,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   authSettings: { ...DEFAULT_AUTH_SETTINGS },
   scenarios: [],
   variables: {},
+  miniApps: [],
   lastScenarioRun: null,
   scenarioRunning: false,
   miniAppOpen: false,
@@ -1231,6 +1250,20 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     };
     set({ lastScenarioRun: result, scenarioRunning: false });
     return result;
+  },
+
+  upsertMiniApp: (project) => {
+    set((state) => ({
+      miniApps: state.miniApps.some((candidate) => candidate.id === project.id)
+        ? state.miniApps.map((candidate) => (candidate.id === project.id ? project : candidate))
+        : [...state.miniApps, project],
+    }));
+    scheduleMetaSave();
+  },
+
+  deleteMiniApp: (id) => {
+    set((state) => ({ miniApps: state.miniApps.filter((candidate) => candidate.id !== id) }));
+    scheduleMetaSave();
   },
 
   exportDatabaseFile: async () => {
@@ -2152,6 +2185,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         authSettings: resolveAuthSettings(meta.authSettings),
         scenarios: meta.scenarios ?? [],
         variables: meta.variables ?? {},
+        miniApps: meta.miniApps ?? [],
         workspaceCreatedAt: meta.createdAt,
         snapshots: [],
         traces: [],

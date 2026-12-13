@@ -14,6 +14,7 @@ import type {
   WorkspaceMeta,
 } from "@/types/studio";
 import { pbkdf2Hash } from "@/lib/crypto/hash-engine";
+import { STARTER_MINIAPP_HTML } from "@/lib/miniapp/template";
 import { buildDatabaseDDL } from "@/lib/db/schema-compiler";
 import { quoteIdent } from "@/lib/utils";
 
@@ -614,6 +615,14 @@ export function starterMeta(tables: TableSchema[], now = new Date().toISOString(
       },
     ],
     variables: {},
+    miniApps: [
+      {
+        id: "miniapp_shop_demo",
+        name: "Shop demo",
+        html: STARTER_MINIAPP_HTML,
+        updatedAt: now,
+      },
+    ],
     createdAt: now,
     updatedAt: now,
   };

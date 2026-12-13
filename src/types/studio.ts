@@ -200,6 +200,14 @@ export interface ScenarioRunResult {
   steps: StepRunResult[];
 }
 
+/** A user-authored mini frontend (Phase 5 builder): one HTML/JS document. */
+export interface MiniAppProject {
+  id: string;
+  name: string;
+  html: string;
+  updatedAt: string;
+}
+
 export interface WorkspaceMeta {
   version: number;
   tables: TableSchema[];
@@ -211,6 +219,7 @@ export interface WorkspaceMeta {
   authSettings: AuthSettings;
   scenarios: TestScenario[];
   variables: Record<string, string>;
+  miniApps: MiniAppProject[];
   createdAt: string;
   updatedAt: string;
 }

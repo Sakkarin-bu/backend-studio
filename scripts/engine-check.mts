@@ -586,6 +586,13 @@ check(
   "miniapp users spec rejects users-less workspace",
   resolveUsersSpec(meta.tables.filter((table) => table.name !== "users")) === null,
 );
+check(
+  "seeded miniapp project exists",
+  (meta.miniApps?.length ?? 0) >= 1 &&
+    meta.miniApps[0].html.includes("App.login") &&
+    meta.miniApps[0].html.includes("App.me"),
+  meta.miniApps?.length,
+);
 
 // --- Auth lifecycle: register / login / refresh / logout -------------------
 // Tokens issued here behave like a real backend session: rotating refresh
