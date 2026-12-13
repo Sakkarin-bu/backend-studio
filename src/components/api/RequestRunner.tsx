@@ -707,7 +707,7 @@ export function RequestRunner({ route }: { route: ApiRoute | null }) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2 p-2">
+    <div className="flex h-full min-h-0 flex-col gap-2 p-2 3xl:gap-3 3xl:p-3">
       <Panel className="max-h-[46%] shrink-0 overflow-y-auto lg:max-h-[54%]">
         <PanelHeader
           dense

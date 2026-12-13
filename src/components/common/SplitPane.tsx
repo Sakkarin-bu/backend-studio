@@ -116,7 +116,7 @@ export function SplitPane({
         onKeyDown={onKeyDown}
         className={cn(
           "group relative z-10 flex shrink-0 items-center justify-center bg-border transition-colors hover:bg-primary/40 focus-visible:bg-primary/40 focus-visible:outline-none",
-          direction === "horizontal" ? "w-px cursor-col-resize" : "h-px cursor-row-resize",
+          direction === "horizontal" ? "w-px cursor-col-resize coarse:w-3" : "h-px cursor-row-resize coarse:h-3",
         )}
       >
         <span

@@ -11,6 +11,7 @@ import { TokenInspector } from "@/components/rbac/TokenInspector";
 import { IdorCard } from "@/components/rbac/IdorCard";
 import { Badge } from "@/components/ui/badge";
 import { fill, UI_TEXT } from "@/lib/i18n";
+import { useCompactLayout } from "@/lib/hooks/use-media-query";
 
 export function RbacStudio() {
   const language = useStudioStore((state) => state.language);
@@ -25,14 +26,7 @@ export function RbacStudio() {
 
   // One layout tree at a time (the previous CSS-dual-render mounted the
   // matrix, token inspector, and IDOR card twice).
-  const [compact, setCompact] = React.useState(false);
-  React.useEffect(() => {
-    const query = window.matchMedia("(max-width: 1023px)");
-    const apply = () => setCompact(query.matches);
-    apply();
-    query.addEventListener("change", apply);
-    return () => query.removeEventListener("change", apply);
-  }, []);
+  const compact = useCompactLayout();
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -59,14 +53,14 @@ export function RbacStudio() {
       />
 
       {compact ? (
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2 sm:p-3 3xl:p-4">
           <TokenInspector />
           <PolicyMatrix compact />
           <IdorCard compact />
           <PolicyNotes tables={tables.length} actors={actors.length} />
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 gap-2 p-2">
+        <div className="flex min-h-0 flex-1 gap-2 p-2 2xl:gap-3 2xl:p-3 3xl:p-4">
           <SplitPane
             initial={64}
             min={44}

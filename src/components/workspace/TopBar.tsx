@@ -147,9 +147,9 @@ export function TopBar({
 
   return (
     <TooltipProvider delayDuration={250}>
-      <header className="grid h-[52px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] shrink-0 items-center gap-1.5 border-b border-border bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:px-3">
+      <header className="grid h-[52px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] shrink-0 items-center gap-1.5 border-b border-border bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:bg-background/85 short:h-[44px] sm:px-3 3xl:h-[56px] 3xl:px-5">
         <div className="flex min-w-0 items-center gap-2">
-          <div className="relative flex size-7 items-center justify-center rounded-[7px] bg-gradient-to-br from-[#46a381] to-[#2f7a5c] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25)]">
+          <div className="relative flex size-7 items-center justify-center rounded-[7px] bg-gradient-to-br from-[#46a381] to-[#2f7a5c] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] 3xl:size-8">
             <Boxes className="size-4" />
           </div>
           <span className="hidden rounded border border-border bg-surface-sunken px-1 py-px font-mono text-[8.5px] uppercase tracking-[0.1em] text-muted-foreground sm:inline">

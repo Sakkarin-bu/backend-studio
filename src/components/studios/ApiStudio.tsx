@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { fill, UI_TEXT } from "@/lib/i18n";
+import { useCompactLayout } from "@/lib/hooks/use-media-query";
 
 export function ApiStudio() {
   const language = useStudioStore((state) => state.language);
@@ -21,17 +22,9 @@ export function ApiStudio() {
   const setSelectedRouteId = useStudioStore((state) => state.setSelectedRouteId);
   const swStatus = useStudioStore((state) => state.swStatus);
 
-  const [compact, setCompact] = React.useState(false);
+  const compact = useCompactLayout();
   const [routesOpen, setRoutesOpen] = React.useState(false);
   const [configOpen, setConfigOpen] = React.useState(false);
-
-  React.useEffect(() => {
-    const query = window.matchMedia("(max-width: 1023px)");
-    const apply = () => setCompact(query.matches);
-    apply();
-    query.addEventListener("change", apply);
-    return () => query.removeEventListener("change", apply);
-  }, []);
 
   const route = routes.find((candidate) => candidate.id === selectedRouteId) ?? null;
   const enabledCount = routes.filter((candidate) => candidate.enabled).length;
@@ -126,7 +119,7 @@ export function ApiStudio() {
               <ApiRouteList
                 selectedRouteId={selectedRouteId}
                 onSelect={setSelectedRouteId}
-                className="w-[216px] shrink-0 border-r xl:w-[272px]"
+                className="w-[216px] shrink-0 border-r xl:w-[272px] 3xl:w-[320px]"
               />
               <div className="min-w-0 flex-1">
                 <RequestRunner key={routeKey} route={route} />

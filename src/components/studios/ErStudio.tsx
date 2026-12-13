@@ -47,6 +47,7 @@ import { TableEditor } from "@/components/er/TableEditor";
 import { RelationshipDialog, type RelationshipDraft } from "@/components/er/RelationshipDialog";
 import { toast } from "@/lib/toast";
 import { fill, UI_TEXT } from "@/lib/i18n";
+import { useCompactLayout } from "@/lib/hooks/use-media-query";
 
 const nodeTypes: NodeTypes = { table: TableNode };
 
@@ -295,17 +296,9 @@ export function ErStudio() {
   const tables = useStudioStore((state) => state.tables);
   const selectedTableId = useStudioStore((state) => state.selectedTableId);
   const [creating, setCreating] = React.useState(false);
-  const [compact, setCompact] = React.useState(false);
+  const compact = useCompactLayout();
   const [sheetOpen, setSheetOpen] = React.useState(false);
   const [editorKey, setEditorKey] = React.useState(0);
-
-  React.useEffect(() => {
-    const query = window.matchMedia("(max-width: 1023px)");
-    const apply = () => setCompact(query.matches);
-    apply();
-    query.addEventListener("change", apply);
-    return () => query.removeEventListener("change", apply);
-  }, []);
 
   React.useEffect(() => {
     function onNewTable() {
@@ -400,7 +393,7 @@ export function ErStudio() {
             <CanvasInner onEdit={editExisting} onNewTable={startNew} />
           </ReactFlowProvider>
           <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-            <SheetContent side="right" showClose={false} className="w-full sm:max-w-[560px]">
+            <SheetContent side="right" showClose={false} className="w-full sm:max-w-[560px] 3xl:max-w-[640px]">
               <SheetTitle className="sr-only">Table schema editor</SheetTitle>
               <SheetDescription className="sr-only">
                 Edit columns, validation, hashing, and foreign keys for the selected table.

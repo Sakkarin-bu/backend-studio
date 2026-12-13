@@ -2,6 +2,19 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Responsive tiers beyond Tailwind's defaults (2xl = 1536px): 3xl covers
+   1080p/ultrawide-class CSS widths and 4xl covers 1440p+ CSS widths. Height
+   and pointer are first-class too — scaled laptop displays and landscape
+   phones often have width to spare but very little height, and tablets /
+   foldables are driven by imprecise touch rather than a fine pointer. */
+@theme {
+  --breakpoint-3xl: 1920px;
+  --breakpoint-4xl: 2560px;
+}
+
+@custom-variant short (@media (max-height: 700px));
+@custom-variant coarse (@media (pointer: coarse));
+
 :root {
   --radius: 0.625rem;
   /* NOTE: --font-ubuntu / --font-sarabun are defined by next/font variable
@@ -149,6 +162,36 @@
 html,
 body {
   height: 100%;
+}
+
+/* Mega screens (2K/4K/TV/ultrawide): grow the rem base so spacing, control
+   heights, and rem-sized dialogs breathe instead of stretching full-bleed at
+   laptop density. Arbitrary px text stays put — desk users keep the extra
+   workspace; distant screens at least get larger hit areas and gutters. */
+@media (min-width: 1920px) {
+  html {
+    font-size: 17px;
+  }
+}
+@media (min-width: 2560px) {
+  html {
+    font-size: 19px;
+  }
+}
+@media (min-width: 3440px) {
+  html {
+    font-size: 21px;
+  }
+}
+
+/* Foldables in spanning posture: keep the app shell off the hinge. The
+   single-screen case never matches, and engines without segment support
+   drop these declarations harmlessly. */
+@media (horizontal-viewport-segments: 2) {
+  .hinge-safe {
+    padding-left: calc((100vw - env(viewport-segment-width 0 0) - env(viewport-segment-width 1 0)) / 2);
+    padding-right: calc((100vw - env(viewport-segment-width 0 0) - env(viewport-segment-width 1 0)) / 2);
+  }
 }
 
 body {
@@ -453,6 +496,19 @@ button:not(:disabled),
 
 .animate-fade-up {
   animation: bs-fade-up 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+/* Code tracks the mega-screen rem scale so it stays readable at distance;
+   placed after the base rule so it wins at equal specificity. */
+@media (min-width: 2560px) {
+  .cm-editor {
+    font-size: 14px;
+  }
+}
+@media (min-width: 3440px) {
+  .cm-editor {
+    font-size: 15.5px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

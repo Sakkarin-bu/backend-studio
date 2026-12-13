@@ -38,17 +38,17 @@ export function PanelHeader({
     <header
       className={cn(
         "flex shrink-0 items-center gap-2.5 border-b border-border px-3",
-        dense ? "h-10" : "min-h-12 py-2",
+        dense ? "h-10 short:h-8" : "min-h-12 py-2 short:min-h-10 short:py-1",
         className,
       )}
     >
       {icon ? <span className="text-muted-foreground [&_svg]:size-4">{icon}</span> : null}
       <div className="min-w-0 flex-1">
-        <h2 className="truncate text-[12px] font-semibold tracking-[-0.005em] text-foreground">
+        <h2 className="truncate text-[12px] font-semibold tracking-[-0.005em] text-foreground 3xl:text-[14px]">
           {title}
         </h2>
         {description ? (
-          <p className="truncate text-[10.5px] leading-4 text-muted-foreground">{description}</p>
+          <p className="truncate text-[10.5px] leading-4 text-muted-foreground 3xl:text-[11.5px]">{description}</p>
         ) : null}
       </div>
       {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}

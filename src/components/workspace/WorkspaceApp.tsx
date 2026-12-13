@@ -172,7 +172,7 @@ export function WorkspaceApp() {
   }
 
   return (
-    <div className="relative flex h-dvh flex-col overflow-hidden bg-background">
+    <div className="hinge-safe relative flex h-dvh flex-col overflow-hidden bg-background">
       <TopBar onOpenExport={() => setExportOpen(true)} onOpenSnapshots={() => setSnapshotsOpen(true)} />
       <div className="flex min-h-0 flex-1">
         <NavRail />

@@ -22,6 +22,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { fill, UI_TEXT } from "@/lib/i18n";
+import { useCompactLayout } from "@/lib/hooks/use-media-query";
 
 export function DataStudio() {
   const language = useStudioStore((state) => state.language);
@@ -33,17 +34,9 @@ export function DataStudio() {
   const dbSize = useStudioStore((state) => state.dbSize);
   const lastSavedAt = useStudioStore((state) => state.lastSavedAt);
 
-  const [compact, setCompact] = React.useState(false);
+  const compact = useCompactLayout();
   const [mobileTab, setMobileTab] = React.useState<"rows" | "sql">("rows");
   const [clearOpen, setClearOpen] = React.useState(false);
-
-  React.useEffect(() => {
-    const query = window.matchMedia("(max-width: 1023px)");
-    const apply = () => setCompact(query.matches);
-    apply();
-    query.addEventListener("change", apply);
-    return () => query.removeEventListener("change", apply);
-  }, []);
 
   const table = tables.find((candidate) => candidate.id === selectedTableId) ?? tables[0] ?? null;
   const totalRows = Object.values(rowCounts).reduce((sum, count) => sum + count, 0);
@@ -114,7 +107,7 @@ export function DataStudio() {
       />
 
       {compact ? (
-        <div className="flex min-h-0 flex-1 flex-col p-2">
+        <div className="flex min-h-0 flex-1 flex-col p-2 sm:p-3 3xl:p-4">
           <div className="mb-2 grid shrink-0 grid-cols-2 gap-1 rounded-md border border-border bg-surface-sunken p-0.5">
             {[
               { id: "rows" as const, label: t.studios.data.rowsTab, icon: Rows3 },
@@ -146,7 +139,7 @@ export function DataStudio() {
           </div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col p-2">
+        <div className="flex min-h-0 flex-1 flex-col p-2 sm:p-3 3xl:p-4">
           <SplitPane
             direction="vertical"
             initial={55}

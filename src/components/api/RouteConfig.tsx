@@ -80,7 +80,7 @@ export function RouteConfig({ route }: { route: ApiRoute | null }) {
   const parentColumns = table?.columns.filter((column) => column.foreignKey) ?? [];
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2">
+    <div className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2 3xl:p-3">
       <Panel className="shrink-0">
         <PanelHeader
           dense

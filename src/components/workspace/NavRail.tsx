@@ -9,6 +9,7 @@ import { fill, UI_TEXT } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { useMediaQuery } from "@/lib/hooks/use-media-query";
 
 export function NavRail() {
   const view = useStudioStore((state) => state.view);
@@ -32,22 +33,18 @@ export function NavRail() {
   };
 
   // Tablets get the compact icon rail by default; users can still expand it.
+  // Re-applies when a foldable folds/unfolds across the breakpoint too.
+  const compact = useMediaQuery("(max-width: 1023px)");
   React.useEffect(() => {
-    const query = window.matchMedia("(max-width: 1023px)");
-    const apply = () => {
-      if (query.matches) setCollapsed(true);
-    };
-    apply();
-    query.addEventListener("change", apply);
-    return () => query.removeEventListener("change", apply);
-  }, [setCollapsed]);
+    if (compact) setCollapsed(true);
+  }, [compact, setCollapsed]);
 
   return (
     <TooltipProvider delayDuration={250}>
       <aside
         className={cn(
           "hidden shrink-0 flex-col border-r border-border bg-surface-sunken/40 transition-[width] duration-200 md:flex",
-          collapsed ? "w-[64px]" : "w-[220px]",
+          collapsed ? "w-[64px] 3xl:w-[76px]" : "w-[220px] 3xl:w-[248px] 4xl:w-[272px]",
         )}
       >
         <nav aria-label="Studios" className="flex flex-col gap-1 p-2">
@@ -60,7 +57,7 @@ export function NavRail() {
                 onClick={() => setView(item.id)}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "focus-ring group flex h-10 w-full items-center gap-2.5 rounded-md px-2.5 text-left transition-colors",
+                  "focus-ring group flex h-10 w-full items-center gap-2.5 rounded-md px-2.5 text-left transition-colors coarse:h-11",
                   active
                     ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-border"
                     : "text-muted-foreground hover:bg-card/70 hover:text-foreground",
@@ -116,7 +113,7 @@ export function NavRail() {
                       setSelectedTableId(table.id);
                       setView("er");
                     }}
-                    className="focus-ring flex size-8 items-center justify-center rounded-md font-mono text-[9px] font-semibold uppercase text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
+                    className="focus-ring flex size-8 items-center justify-center rounded-md font-mono text-[9px] font-semibold uppercase text-muted-foreground transition-colors hover:bg-card hover:text-foreground coarse:size-10 3xl:size-10"
                   >
                     {table.name.slice(0, 2)}
                   </button>

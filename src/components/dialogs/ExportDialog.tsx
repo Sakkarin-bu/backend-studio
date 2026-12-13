@@ -72,7 +72,7 @@ export function ExportDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="h-[min(86dvh,820px)] max-w-[min(96vw,1100px)]">
+      <DialogContent className="h-[min(86dvh,820px)] max-w-[min(96vw,1100px)] 4xl:max-w-[min(96vw,1400px)]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <PackageCheck className="size-4 text-primary" />
