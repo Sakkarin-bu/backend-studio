@@ -2524,7 +2524,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         }
       }
       const startedAt = performance.now();
-      const fetchResponse = await serverFetch(path, {
+      const fetchResponse = await serverFetch(`${path}${path.includes("?") ? "&" : "?"}__bs_envelope=1`, {
         method: input.method,
         headers: serverHeaders,
         ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
@@ -2545,17 +2545,15 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         get().recordApiResult(failed, request);
         return failed;
       }
-      const parsedBody = (await fetchResponse.json().catch(() => null)) as unknown;
+      const rawBody = (await fetchResponse.json().catch(() => null)) as any;
       const responseHeaders: Record<string, string> = {};
       fetchResponse.headers.forEach((value, key) => {
         responseHeaders[key] = value;
       });
-      let envelope: { trace?: MockApiResponse["trace"]; sql?: string[]; mutated?: boolean; durationMs?: number } = {};
-      try {
-        envelope = JSON.parse(responseHeaders["x-bs-envelope"] || "{}") as typeof envelope;
-      } catch {
-        envelope = {};
-      }
+      const envelope = (
+        rawBody && typeof rawBody === "object" && "__bs" in rawBody ? rawBody.__bs : {}
+      ) as { trace?: MockApiResponse["trace"]; sql?: string[]; mutated?: boolean; durationMs?: number };
+      const parsedBody = (rawBody && typeof rawBody === "object" && "__bs" in rawBody ? rawBody.data : rawBody) as unknown;
       const result: MockApiResponse = {
         status: fetchResponse.status,
         statusText: fetchResponse.statusText,

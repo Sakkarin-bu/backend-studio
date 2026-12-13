@@ -72,7 +72,7 @@ async function translateAuthorization(request: Request): Promise<Record<string, 
   return headers;
 }
 
-async function handle(request: Request, context: RouteContext): Promise<NextResponse> {
+async function handleInner(request: Request, context: RouteContext): Promise<NextResponse> {
   const segments = (await context.params).path || [];
   const path = `/${segments.join("/")}`;
   const db = getServerDb();
@@ -117,15 +117,33 @@ async function handle(request: Request, context: RouteContext): Promise<NextResp
     mutated: result.mutated,
     durationMs: result.durationMs,
   };
-  return new NextResponse(JSON.stringify(result.body ?? null), {
+  // Studio calls add ?__bs_envelope=1 and get the executor trace/sql back in
+  // the body; public clients get the clean REST body. (The envelope cannot
+  // ride in a header — Node rejects its size/characters.)
+  const wantsEnvelope = new URL(request.url).searchParams.get("__bs_envelope") === "1";
+  const payload = wantsEnvelope
+    ? { data: result.body ?? null, __bs: envelope }
+    : (result.body ?? null);
+  return new NextResponse(JSON.stringify(payload), {
     status: result.status,
     headers: {
       ...PUBLIC_CORS_HEADERS,
       ...result.headers,
       "content-type": "application/json; charset=utf-8",
-      "x-bs-envelope": JSON.stringify(envelope),
     },
   });
+}
+
+async function handle(request: Request, context: RouteContext): Promise<NextResponse> {
+  try {
+    return await handleInner(request, context);
+  } catch (error) {
+    console.error("[catchall] failed", request.method, request.url, error);
+    return NextResponse.json(
+      { error: { code: "internal_error", message: error instanceof Error ? error.message : String(error) } },
+      { status: 500, headers: PUBLIC_CORS_HEADERS },
+    );
+  }
 }
 
 export const GET = handle;
