@@ -25,7 +25,7 @@ export async function POST(request: Request) {
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = typeof body.password === "string" ? body.password : "";
   const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : email.split("@")[0];
-  if (rateLimited(`register:${clientIp(request)}:${email}`)) {
+  if (rateLimited(`register:${clientIp(request)}:${email}`, 30)) {
     return jsonError(429, "rate_limited", "Too many registration attempts. Try again shortly.");
   }
   if (!email.includes("@") || password.length < 8) {

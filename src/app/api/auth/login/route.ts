@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   const body = await parseJsonBody<{ email?: string; password?: string }>(request);
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = typeof body.password === "string" ? body.password : "";
-  if (rateLimited(`login:${clientIp(request)}:${email}`)) {
+  if (rateLimited(`login:${clientIp(request)}:${email}`, 30)) {
     return jsonError(429, "rate_limited", "Too many login attempts. Try again shortly.");
   }
   const generic = () => jsonError(401, "invalid_credentials", "Email or password is incorrect.");

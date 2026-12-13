@@ -1036,6 +1036,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           tokenMode: meta.tokenMode,
           runtimeMode: meta.runtimeMode,
           serverUrl: meta.serverUrl,
+          serverConnection: meta.serverConnection,
           workspaceCreatedAt: meta.createdAt,
           initialized: true,
           booting: false,
@@ -1414,7 +1415,19 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       accessToken?: string;
       error?: { message?: string };
     };
-    if (!response.ok || !body.user) return body.error?.message ?? `Login failed (${response.status})`;
+    if (!response.ok || !body.user) {
+      if (response.status === 401) {
+        const status = await serverFetch("/api/auth/status").catch(() => null);
+        const statusBody = status?.ok
+          ? ((await status.json().catch(() => ({}))) as { hasAdmin?: boolean })
+          : null;
+        if (statusBody && statusBody.hasAdmin === false) {
+          set({ serverHasAdmin: false });
+          return "No admin account exists in this database yet — register first, then sign in.";
+        }
+      }
+      return body.error?.message ?? `Login failed (${response.status})`;
+    }
     if (typeof body.accessToken === "string") {
       try {
         window.localStorage.setItem("bs-server-token", body.accessToken);
@@ -1473,8 +1486,12 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         scenarios: meta.scenarios,
         variables: meta.variables,
       });
-    } catch {
-      set({ serverAuthStatus: "unavailable" });
+    } catch (error) {
+      // A failed meta sync must not bounce a signed-in admin back to the
+      // gate — surface it as a save error and keep working from cache.
+      set({
+        lastSaveError: error instanceof Error ? error.message : String(error),
+      });
     }
   },
 
