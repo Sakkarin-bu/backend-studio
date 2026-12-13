@@ -1,6 +1,7 @@
 import type {
   Actor,
   ApiRoute,
+  AuthSettings,
   HttpMethod,
   MockApiRequest,
   MockApiResponse,
@@ -10,7 +11,8 @@ import type {
   TableSchema,
   TraceStep,
 } from "@/types/studio";
-import { MOCK_JWT_SECRET, verifyJwt } from "@/lib/crypto/hash-engine";
+import { verifyJwt } from "@/lib/crypto/hash-engine";
+import { handleAuthRequest, resolveAuthSettings, type AuthAction } from "@/lib/engine/auth-service";
 import { authorize, getPolicy, isBypassActor, isOwner } from "@/lib/engine/rbac-evaluator";
 import { prepareRecord, type MutationMode } from "@/lib/engine/validator";
 import { makeId, quoteIdent } from "@/lib/utils";
@@ -33,6 +35,8 @@ export interface ExecutorContext {
    * keep authenticating through their JWT exactly as before.
    */
   activeActor?: Actor | null;
+  /** Per-workspace auth policy; defaults apply when omitted. */
+  authSettings?: Partial<AuthSettings>;
 }
 
 export interface RouteMatch {
@@ -50,6 +54,7 @@ const STATUS_TEXT: Record<number, string> = {
   405: "Method Not Allowed",
   409: "Conflict",
   422: "Unprocessable Entity",
+  423: "Locked",
   429: "Too Many Requests",
   500: "Internal Server Error",
   503: "Service Unavailable",
@@ -312,6 +317,42 @@ export async function executeMockRequest(
 
   step("http", `${method} ${pathname}${url.search}`, "info");
 
+  const authSettings = resolveAuthSettings(context.authSettings);
+
+  // Auth lifecycle endpoints are system routes, not table-bound ApiRoutes:
+  // they authenticate against the workspace `users` table itself.
+  if (pathname.startsWith("/auth/")) {
+    const action = pathname.slice("/auth/".length) as AuthAction;
+    if (method !== "POST") {
+      return fail(405, "method_not_allowed", `${method} is not allowed on ${pathname}.`);
+    }
+    if (action !== "register" && action !== "login" && action !== "refresh" && action !== "logout") {
+      return fail(404, "route_not_found", `No auth endpoint matches ${pathname}.`);
+    }
+    let callerRole: string | null = null;
+    if (isBypassActor(context.activeActor)) {
+      callerRole = "admin";
+    } else {
+      const header = headerValue(request.headers, "authorization");
+      const token = header?.replace(/^Bearer\s+/i, "").trim();
+      if (token) {
+        const verification = await verifyJwt(token, authSettings.jwtSecret).catch(() => null);
+        if (verification?.valid && verification.payload) callerRole = verification.payload.role;
+      }
+    }
+    const outcome = await handleAuthRequest({
+      method,
+      action,
+      body: request.body,
+      tables: context.tables,
+      settings: authSettings,
+      callerRole,
+      run,
+      step,
+    });
+    return finish(outcome.status, outcome.body, {}, { mutated: outcome.mutated });
+  }
+
   const { match, allowed, pathMatched } = matchRoute(context.routes, method, pathname);
   if (!match) {
     if (pathMatched) {
@@ -381,7 +422,7 @@ export async function executeMockRequest(
       step("auth", "Authorization header is empty", "error");
       return fail(401, "missing_token", "The Authorization header did not contain a Bearer token.");
     }
-    const verification = await verifyJwt(token, MOCK_JWT_SECRET);
+    const verification = await verifyJwt(token, authSettings.jwtSecret);
     if (!verification.valid || !verification.payload) {
       const reason =
         verification.error === "expired"
@@ -407,6 +448,22 @@ export async function executeMockRequest(
       builtIn: false,
     };
     authenticated = true;
+    // Tokens issued by the auth lifecycle carry a session `jti`: a revoked
+    // session (logout, rotation theft response, dropped store) kills them
+    // immediately. Lab-minted tokens have no jti and skip this check.
+    if (claims.jti) {
+      let revoked: boolean;
+      try {
+        const session = await run(`SELECT "revoked_at" FROM "_auth_sessions" WHERE "id" = ?`, [claims.jti]);
+        revoked = !session.rows[0] || session.rows[0].revoked_at !== null;
+      } catch {
+        revoked = true;
+      }
+      if (revoked) {
+        step("auth", "Session has been revoked", "error", claims.jti);
+        return fail(401, "session_revoked", "This session has been revoked. Sign in again.");
+      }
+    }
     step(
       "auth",
       `JWT verified (HMAC-SHA256) — sub=${claims.sub}, role=${claims.role}`,

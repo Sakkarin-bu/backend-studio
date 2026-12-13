@@ -6,6 +6,7 @@ import { prepareRecord } from "@/lib/engine/validator";
 import { syncTablesFromDb, type DbTableInfo } from "@/lib/db/schema-sync";
 import { splitSqlStatements, translateMysqlToSqlite } from "@/lib/db/mysql-compat";
 import { buildCreateTable, defaultLiteral } from "@/lib/db/schema-compiler";
+import { DEFAULT_AUTH_SETTINGS } from "@/lib/engine/auth-service";
 import { generateExportBundle } from "@/lib/exporter/generators";
 import type { MockApiRequest, MockApiResponse, QueryResult } from "@/types/studio";
 
@@ -91,6 +92,7 @@ const context = {
   routes: meta.routes,
   policies: meta.policies,
   actors: meta.actors,
+  authSettings: { ...DEFAULT_AUTH_SETTINGS, lockoutThreshold: 3 },
 };
 
 async function call(
@@ -528,6 +530,79 @@ check(
   "sql sync keeps existing column metadata",
   synced.tables.find((table) => table.name === "courses")?.columns.find((column) => column.name === "price")?.validation.min === 0,
 );
+
+// --- Auth lifecycle: register / login / refresh / logout -------------------
+// Tokens issued here behave like a real backend session: rotating refresh
+// tokens, theft detection on reuse, lockout after repeated failures, and
+// access tokens that die the moment their session is revoked.
+{
+  const bodyOf = (response: MockApiResponse): any => (response.body ?? {}) as any;
+  const codeOf = (response: MockApiResponse): string => bodyOf(response)?.error?.code ?? "";
+
+  const reg = await call("POST", "/auth/register", {
+    body: { email: "new@x.dev", password: "hunter2-rocks", role: "admin" },
+  });
+  check("auth register creates user", reg.status === 201, reg.status);
+  const regRow = execOne("SELECT password_hash, role FROM users WHERE email = 'new@x.dev'");
+  check(
+    "auth register hashes password and blocks escalation",
+    String(regRow.rows[0]?.password_hash ?? "").startsWith("pbkdf2$") && regRow.rows[0]?.role === "user",
+    regRow.rows[0],
+  );
+  check(
+    "auth register duplicate 409",
+    (await call("POST", "/auth/register", { body: { email: "new@x.dev", password: "hunter2-rocks" } })).status === 409,
+  );
+
+  const badLogin = await call("POST", "/auth/login", { body: { email: "new@x.dev", password: "wrong-password" } });
+  check("auth login wrong password generic 401", badLogin.status === 401 && codeOf(badLogin) === "invalid_credentials", badLogin.status);
+  const ghostLogin = await call("POST", "/auth/login", { body: { email: "ghost@x.dev", password: "whatever-123" } });
+  check("auth login unknown email same 401", ghostLogin.status === 401 && codeOf(ghostLogin) === "invalid_credentials", ghostLogin.status);
+
+  const login = await call("POST", "/auth/login", { body: { email: "new@x.dev", password: "hunter2-rocks" } });
+  const pair1 = bodyOf(login);
+  check("auth login issues token pair", login.status === 200 && typeof pair1.accessToken === "string" && typeof pair1.refreshToken === "string", login.status);
+  const me = await call("GET", "/users?limit=1", { token: pair1.accessToken });
+  check("auth access token authenticates", me.status === 200, me.status);
+
+  const refreshed = await call("POST", "/auth/refresh", { body: { refreshToken: pair1.refreshToken } });
+  const pair2 = bodyOf(refreshed);
+  check("auth refresh rotates tokens", refreshed.status === 200 && pair2.refreshToken !== pair1.refreshToken, refreshed.status);
+  const reuse = await call("POST", "/auth/refresh", { body: { refreshToken: pair1.refreshToken } });
+  check("auth refresh reuse detected", reuse.status === 401 && codeOf(reuse) === "token_reuse_detected", reuse.status);
+  const afterReuse = await call("GET", "/users?limit=1", { token: pair2.accessToken });
+  check("auth reuse revokes all sessions", afterReuse.status === 401 && codeOf(afterReuse) === "session_revoked", afterReuse.status);
+
+  const login3 = await call("POST", "/auth/login", { body: { email: "new@x.dev", password: "hunter2-rocks" } });
+  const pair3 = bodyOf(login3);
+  const logout = await call("POST", "/auth/logout", { body: { refreshToken: pair3.refreshToken } });
+  check("auth logout ok", logout.status === 200, logout.status);
+  const afterLogout = await call("GET", "/users?limit=1", { token: pair3.accessToken });
+  check("auth logout revokes access token", afterLogout.status === 401 && codeOf(afterLogout) === "session_revoked", afterLogout.status);
+
+  await call("POST", "/auth/register", { body: { email: "lock@x.dev", password: "hunter2-rocks" } });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await call("POST", "/auth/login", { body: { email: "lock@x.dev", password: "wrong-password" } });
+  }
+  const locked = await call("POST", "/auth/login", { body: { email: "lock@x.dev", password: "hunter2-rocks" } });
+  check("auth lockout after threshold", locked.status === 423 && codeOf(locked) === "account_locked", locked.status);
+
+  const noUsersContext = {
+    ...context,
+    tables: meta.tables.filter((table) => table.name !== "users"),
+  };
+  const noUsers = await executeMockRequest(
+    { method: "POST", path: "/auth/login", body: { email: "a@b.dev", password: "whatever-123" } },
+    noUsersContext as never,
+  );
+  check("auth without users table 503", noUsers.status === 503 && codeOf(noUsers) === "auth_not_configured", noUsers.status);
+
+  const login4 = await call("POST", "/auth/login", { body: { email: "new@x.dev", password: "hunter2-rocks" } });
+  const pair4 = bodyOf(login4);
+  execOne("DROP TABLE _auth_sessions");
+  const afterDrop = await call("GET", "/users?limit=1", { token: pair4.accessToken });
+  check("auth dropped session store revokes not 500", afterDrop.status === 401 && codeOf(afterDrop) === "session_revoked", afterDrop.status);
+}
 
 // --- MySQL-flavoured script pasted into the SQL console ---------------------
 const mysqlScript = `
