@@ -45,6 +45,7 @@ import {
   LogOutIcon,
   MagicWand01Icon,
   MailSend01Icon,
+  Maximize02Icon,
   MonitorIcon,
   Moon02Icon,
   MoreHorizontalIcon,
@@ -69,6 +70,7 @@ import {
   ShieldUserIcon,
   SparklesIcon,
   SproutIcon,
+  SmartphoneIcon,
   SquareTerminalIcon,
   Sun01Icon,
   Table01Icon,
@@ -154,6 +156,7 @@ export const Loader2 = createIcon(Loading01Icon);
 export const Lock = createIcon(LockIcon);
 export const LogIn = createIcon(LogInIcon);
 export const LogOut = createIcon(LogOutIcon);
+export const Maximize2 = createIcon(Maximize02Icon);
 export const Monitor = createIcon(MonitorIcon);
 export const Moon = createIcon(Moon02Icon);
 export const MoreHorizontal = createIcon(MoreHorizontalIcon);
@@ -183,6 +186,7 @@ export const Sparkles = createIcon(SparklesIcon);
 export const Sprout = createIcon(SproutIcon);
 export const Sun = createIcon(Sun01Icon);
 export const Table2 = createIcon(Table01Icon);
+export const Smartphone = createIcon(SmartphoneIcon);
 export const TerminalSquare = createIcon(SquareTerminalIcon);
 export const Trash2 = createIcon(Delete02Icon);
 export const Undo2 = createIcon(Undo02Icon);

@@ -17,6 +17,7 @@ import type { ApiRoute, ColumnSchema, TableSchema } from "@/types/studio";
 import { useStudioStore } from "@/store/useStudioStore";
 import { resolveUsersSpec } from "@/lib/engine/auth-service";
 import { primaryKeyOf } from "@/lib/db/schema-compiler";
+import { MiniAppBuilder } from "@/components/miniapp/MiniAppBuilder";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,7 +27,7 @@ import { cn } from "@/lib/utils";
 
 type Row = Record<string, unknown>;
 
-interface MiniSession {
+export interface MiniSession {
   accessToken: string;
   refreshToken: string;
   user: { id: number; email: string; role: string; name: string };
@@ -39,9 +40,9 @@ type ApiFetch = (
   retried?: boolean,
 ) => Promise<{ status: number; body: any }>;
 
-const SESSION_KEY = "backend-studio-miniapp-session";
+export const SESSION_KEY = "backend-studio-miniapp-session";
 
-function loadSession(): MiniSession | null {
+export function loadSession(): MiniSession | null {
   try {
     const raw = window.sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
@@ -52,7 +53,7 @@ function loadSession(): MiniSession | null {
   }
 }
 
-function saveSession(session: MiniSession | null): void {
+export function saveSession(session: MiniSession | null): void {
   try {
     if (session) window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
     else window.sessionStorage.removeItem(SESSION_KEY);
@@ -340,6 +341,7 @@ export function MiniApp() {
 
   const authRequired = React.useMemo(() => resolveUsersSpec(tables) !== null, [tables]);
   const [session, setSession] = React.useState<MiniSession | null>(() => loadSession());
+  const [tab, setTab] = React.useState<"auto" | "builder">("auto");
   const sessionRef = React.useRef<MiniSession | null>(session);
   sessionRef.current = session;
   const [authNotice, setAuthNotice] = React.useState<string | null>(null);
@@ -554,7 +556,25 @@ export function MiniApp() {
       <div className="flex size-7 items-center justify-center rounded-md bg-gradient-to-br from-[#46a381] to-[#2f7a5c] text-white">
         <Boxes className="size-4" />
       </div>
-      <span className="text-[12px] font-semibold text-foreground">{t.title}</span>
+      <span className="hidden text-[12px] font-semibold text-foreground sm:inline">{t.title}</span>
+      <div className="flex items-center gap-0.5 rounded-md border border-border bg-surface-sunken p-0.5">
+        <Button
+          size="sm"
+          variant={tab === "auto" ? "default" : "ghost"}
+          className="h-6 px-2 text-[10px]"
+          onClick={() => setTab("auto")}
+        >
+          {t.autoTab}
+        </Button>
+        <Button
+          size="sm"
+          variant={tab === "builder" ? "default" : "ghost"}
+          className="h-6 px-2 text-[10px]"
+          onClick={() => setTab("builder")}
+        >
+          {t.builderTab}
+        </Button>
+      </div>
       <div className="ml-auto flex items-center gap-1.5">
         {authRequired && session ? (
           <>
@@ -585,7 +605,7 @@ export function MiniApp() {
     </div>
   );
 
-  if (authRequired && !session) {
+  if (tab !== "builder" && authRequired && !session) {
     return (
       <div className="fixed inset-0 z-50 flex flex-col bg-background">
         {header}
@@ -654,6 +674,11 @@ export function MiniApp() {
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background">
       {header}
+      {tab === "builder" ? (
+        <div className="min-h-0 flex-1">
+          <MiniAppBuilder />
+        </div>
+      ) : (
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <aside className="shrink-0 border-b border-border bg-surface-sunken/40 md:flex md:w-52 md:flex-col md:border-b-0 md:border-r xl:w-60">
           <p className="hidden px-3 pb-1 pt-2.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-muted-foreground md:block">
@@ -842,6 +867,7 @@ export function MiniApp() {
           )}
         </main>
       </div>
+      )}
     </div>
   );
 }
