@@ -1,7 +1,7 @@
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
 import { seedStarterWorkspace } from "@/lib/starter/coursehub-seed";
 import { executeMockRequest } from "@/lib/engine/request-executor";
-import { createActorToken } from "@/lib/crypto/hash-engine";
+import { createActorToken, pbkdf2Hash, sha256Hex, verifyPassword } from "@/lib/crypto/hash-engine";
 import { prepareRecord } from "@/lib/engine/validator";
 import { syncTablesFromDb, type DbTableInfo } from "@/lib/db/schema-sync";
 import { splitSqlStatements, translateMysqlToSqlite } from "@/lib/db/mysql-compat";
@@ -118,6 +118,10 @@ check(
 );
 
 const courses = execOne("SELECT * FROM courses ORDER BY id");
+check("password verify accepts correct", await verifyPassword("hunter2-rocks", await pbkdf2Hash("hunter2-rocks")));
+check("password verify rejects wrong", !(await verifyPassword("nope-nope", await pbkdf2Hash("hunter2-rocks"))));
+check("password verify accepts sha256 fallback", await verifyPassword("hunter2-rocks", await sha256Hex("hunter2-rocks")));
+check("password verify rejects garbage stored", !(await verifyPassword("hunter2-rocks", "not-a-hash")));
 check("seed courses", courses.rows.length >= 3, courses.rows.length);
 check("course owners", courses.rows.some((row) => row.owner_id === 1) && courses.rows.some((row) => row.owner_id === 2));
 

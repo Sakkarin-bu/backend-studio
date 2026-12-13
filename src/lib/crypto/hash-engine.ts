@@ -67,6 +67,27 @@ export async function hashValue(kind: "sha256" | "sha512" | "pbkdf2", value: str
   return pbkdf2Hash(value);
 }
 
+/**
+ * Verifies a candidate password against a stored hash produced by
+ * `hashValue`/`pbkdf2Hash` (`pbkdf2$iterations$saltHex$hashHex`). A bare
+ * SHA-256 hex digest is also accepted so plain `hash: "sha256"` columns work
+ * as login credentials. Anything unrecognized simply does not match.
+ */
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  if (!stored) return false;
+  const parts = stored.split("$");
+  if (parts[0] === "pbkdf2" && parts.length === 4) {
+    const iterations = Number(parts[1]);
+    if (!Number.isInteger(iterations) || iterations <= 0) return false;
+    const candidate = await pbkdf2Hash(password, iterations, parts[2]);
+    return candidate === stored;
+  }
+  if (/^[0-9a-f]{64}$/i.test(stored)) {
+    return (await sha256Hex(password)).toLowerCase() === stored.toLowerCase();
+  }
+  return false;
+}
+
 async function hmac(secret: string, data: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey(
     "raw",

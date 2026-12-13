@@ -275,6 +275,8 @@ export interface JwtClaims {
   iat: number;
   exp: number;
   iss: string;
+  /** Session id for tokens issued by the auth lifecycle; absent on lab tokens. */
+  jti?: string;
 }
 
 export interface JwtVerification {
