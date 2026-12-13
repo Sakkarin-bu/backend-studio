@@ -144,6 +144,7 @@ interface StudioStore {
   serverRegister: (name: string, email: string, password: string) => Promise<string | null>;
   serverLogout: () => Promise<void>;
   connectServerMeta: () => Promise<void>;
+  syncServerSchema: () => Promise<boolean>;
   upsertScenario: (scenario: TestScenario) => void;
   deleteScenario: (id: string) => void;
   setWorkspaceVariable: (key: string, value: string) => void;
@@ -767,6 +768,56 @@ async function introspectDbTables(): Promise<DbTableInfo[]> {
   return infos;
 }
 
+function applySchemaSync(dbTables: DbTableInfo[]): boolean {
+  const state = useStudioStore.getState();
+  const { tables, addedNames, removedNames, changed } = syncTablesFromDb(state.tables, dbTables);
+  if (!changed) return false;
+  const addedTables = tables.filter((table) => addedNames.includes(table.name));
+  const routes = [
+    ...state.routes.filter(
+      (route) =>
+        !removedNames.includes(route.table) &&
+        !(route.parentTable && removedNames.includes(route.parentTable)),
+    ),
+    ...starterRoutes(addedTables).filter(
+      (route) => !state.routes.some((candidate) => candidate.id === route.id),
+    ),
+  ];
+  const policies = mergePolicies(buildDefaultPolicies(tables), state.policies);
+  for (const name of removedNames) {
+    for (const key of Object.keys(policies)) {
+      if (key.split("::")[1] === name) delete policies[key];
+    }
+  }
+  useStudioStore.setState({
+    tables,
+    routes,
+    policies,
+    selectedTableId: tables.some((table) => table.id === state.selectedTableId)
+      ? state.selectedTableId
+      : tables[0]?.id ?? null,
+    selectedRouteId: routes.some((route) => route.id === state.selectedRouteId)
+      ? state.selectedRouteId
+      : preferredRouteId(routes),
+    runnerDrafts: Object.fromEntries(
+      Object.entries(state.runnerDrafts).filter(([routeId]) =>
+        routes.some((route) => route.id === routeId),
+      ),
+    ),
+  });
+  scheduleMetaSave();
+  if (addedNames.length > 0 || removedNames.length > 0) {
+    toast(toastText().schemaSynced, {
+      description: [
+        ...addedNames.map((name) => `+${name}`),
+        ...removedNames.map((name) => `−${name}`),
+      ].join("  "),
+      variant: "success",
+    });
+  }
+  return true;
+}
+
 async function syncSchemaFromDb(): Promise<boolean> {
   try {
     const state = useStudioStore.getState();
@@ -774,52 +825,7 @@ async function syncSchemaFromDb(): Promise<boolean> {
     // Server mode: design meta is authoritative (synced + DDL-applied server-side).
     if (state.runtimeMode === "server") return false;
     const dbTables = await introspectDbTables();
-    const { tables, addedNames, removedNames, changed } = syncTablesFromDb(state.tables, dbTables);
-    if (!changed) return false;
-    const addedTables = tables.filter((table) => addedNames.includes(table.name));
-    const routes = [
-      ...state.routes.filter(
-        (route) =>
-          !removedNames.includes(route.table) &&
-          !(route.parentTable && removedNames.includes(route.parentTable)),
-      ),
-      ...starterRoutes(addedTables).filter(
-        (route) => !state.routes.some((candidate) => candidate.id === route.id),
-      ),
-    ];
-    const policies = mergePolicies(buildDefaultPolicies(tables), state.policies);
-    for (const name of removedNames) {
-      for (const key of Object.keys(policies)) {
-        if (key.split("::")[1] === name) delete policies[key];
-      }
-    }
-    useStudioStore.setState({
-      tables,
-      routes,
-      policies,
-      selectedTableId: tables.some((table) => table.id === state.selectedTableId)
-        ? state.selectedTableId
-        : tables[0]?.id ?? null,
-      selectedRouteId: routes.some((route) => route.id === state.selectedRouteId)
-        ? state.selectedRouteId
-        : preferredRouteId(routes),
-      runnerDrafts: Object.fromEntries(
-        Object.entries(state.runnerDrafts).filter(([routeId]) =>
-          routes.some((route) => route.id === routeId),
-        ),
-      ),
-    });
-    scheduleMetaSave();
-    if (addedNames.length > 0 || removedNames.length > 0) {
-      toast(toastText().schemaSynced, {
-        description: [
-          ...addedNames.map((name) => `+${name}`),
-          ...removedNames.map((name) => `−${name}`),
-        ].join("  "),
-        variant: "success",
-      });
-    }
-    return true;
+    return applySchemaSync(dbTables);
   } catch {
     return false;
   }
@@ -1470,6 +1476,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       const response = await serverFetch("/api/admin/meta");
       if (response.status === 404) {
         await pushMetaToServer();
+        await get().syncServerSchema();
         return;
       }
       if (!response.ok) return;
@@ -1485,13 +1492,33 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         authSettings: meta.authSettings,
         scenarios: meta.scenarios,
         variables: meta.variables,
+        selectedTableId: meta.tables.some((table) => table.id === get().selectedTableId)
+          ? get().selectedTableId
+          : meta.tables[0]?.id ?? null,
+        selectedRouteId: meta.routes.some((route) => route.id === get().selectedRouteId)
+          ? get().selectedRouteId
+          : preferredRouteId(meta.routes),
       });
+      await get().syncServerSchema();
     } catch (error) {
       // A failed meta sync must not bounce a signed-in admin back to the
       // gate — surface it as a save error and keep working from cache.
       set({
         lastSaveError: error instanceof Error ? error.message : String(error),
       });
+    }
+  },
+
+  syncServerSchema: async () => {
+    if (get().runtimeMode !== "server") return false;
+    try {
+      const response = await serverFetch("/api/admin/schema");
+      if (!response.ok) return false;
+      const body = (await response.json().catch(() => null)) as { tables?: DbTableInfo[] } | null;
+      if (!body?.tables) return false;
+      return applySchemaSync(body.tables);
+    } catch {
+      return false;
     }
   },
 

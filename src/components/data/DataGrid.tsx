@@ -539,6 +539,7 @@ export function DataGrid({ table }: { table: TableSchema | null }) {
   const dataRevision = useStudioStore((state) => state.dataRevision);
   const seedRows = useStudioStore((state) => state.seedRows);
   const importRows = useStudioStore((state) => state.importRows);
+  const syncServerSchema = useStudioStore((state) => state.syncServerSchema);
   const importDatabaseFile = useStudioStore((state) => state.importDatabaseFile);
   const exportDatabaseFile = useStudioStore((state) => state.exportDatabaseFile);
   const refreshRowCounts = useStudioStore((state) => state.refreshRowCounts);
@@ -744,7 +745,10 @@ export function DataGrid({ table }: { table: TableSchema | null }) {
                 size="icon-sm"
                 className="size-6 text-muted-foreground"
                 aria-label={t.refreshRows}
-                onClick={() => setFetchTick((tick) => tick + 1)}
+                onClick={() => {
+                  setFetchTick((tick) => tick + 1);
+                  void syncServerSchema();
+                }}
               >
                 <RefreshCw className={cn("size-3", loading && "animate-spin")} />
               </Button>
