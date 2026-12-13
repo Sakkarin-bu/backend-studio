@@ -41,6 +41,8 @@ import {
   ListViewIcon,
   Loading01Icon,
   LockIcon,
+  LogInIcon,
+  LogOutIcon,
   MagicWand01Icon,
   MailSend01Icon,
   MonitorIcon,
@@ -150,6 +152,8 @@ export const Link2 = createIcon(Link01Icon);
 export const ListTree = createIcon(ListTreeIcon);
 export const Loader2 = createIcon(Loading01Icon);
 export const Lock = createIcon(LockIcon);
+export const LogIn = createIcon(LogInIcon);
+export const LogOut = createIcon(LogOutIcon);
 export const Monitor = createIcon(MonitorIcon);
 export const Moon = createIcon(Moon02Icon);
 export const MoreHorizontal = createIcon(MoreHorizontalIcon);

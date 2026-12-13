@@ -17,6 +17,7 @@ import type {
   StoredBackup,
   TokenMode,
   AuthSettings,
+  AuthSessionState,
   TraceEntry,
   TraceStep,
   RedoEntry,
@@ -118,6 +119,11 @@ interface StudioStore {
   activeActorId: string;
   tokenMode: TokenMode;
   authSettings: AuthSettings;
+  authSession: AuthSessionState | null;
+  setAuthSettings: (patch: Partial<AuthSettings>) => void;
+  loginWithPassword: (email: string, password: string) => Promise<string | null>;
+  refreshAuthSession: () => Promise<string | null>;
+  logoutAuthSession: () => Promise<void>;
   activeToken: string | null;
   tokenError: string | null;
   rowCounts: Record<string, number>;
@@ -379,7 +385,40 @@ function buildContext() {
     policies: state.policies,
     actors: state.actors,
     activeActor: state.actors.find((candidate) => candidate.id === state.activeActorId) ?? null,
+    authSettings: state.authSettings,
   };
+}
+
+/** Parses a login/refresh response body into a session, or an error message. */
+function authSessionFromResponse(
+  response: MockApiResponse,
+): { session: AuthSessionState } | { error: string } {
+  const body = (response.body ?? {}) as {
+    accessToken?: unknown;
+    refreshToken?: unknown;
+    expiresIn?: unknown;
+    user?: AuthSessionState["user"];
+    error?: { message?: unknown };
+  };
+  if (
+    response.status === 200 &&
+    typeof body.accessToken === "string" &&
+    typeof body.refreshToken === "string" &&
+    body.user
+  ) {
+    return {
+      session: {
+        accessToken: body.accessToken,
+        refreshToken: body.refreshToken,
+        user: body.user,
+        expiresAt:
+          Math.floor(Date.now() / 1000) +
+          (typeof body.expiresIn === "number" ? body.expiresIn : 900),
+      },
+    };
+  }
+  const message = body.error?.message;
+  return { error: typeof message === "string" ? message : `Auth failed (${response.status}).` };
 }
 
 function toastText() {
@@ -505,6 +544,7 @@ async function restoreWorkspaceData(snap: WorkspaceSnapshotData): Promise<void> 
       : preferredRouteId(meta.routes),
     lastApiResponse: null,
     lastIdorResult: null,
+    authSession: null,
     dbSize: snap.bytes.byteLength,
     lastSavedAt: nowIso(),
     dbRevision: state.dbRevision + 1,
@@ -705,6 +745,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   activeActorId: "actor_bypass",
   tokenMode: "valid",
   authSettings: { ...DEFAULT_AUTH_SETTINGS },
+  authSession: null,
   activeToken: null,
   tokenError: null,
   rowCounts: {},
@@ -940,6 +981,54 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     set({ tokenMode });
     await get().generateToken();
     scheduleMetaSave();
+  },
+
+  setAuthSettings: (patch) => {
+    set((state) => ({ authSettings: resolveAuthSettings({ ...state.authSettings, ...patch }) }));
+    scheduleMetaSave();
+  },
+
+  loginWithPassword: async (email, password) => {
+    const response = await get().sendApiRequest({
+      method: "POST",
+      path: "/auth/login",
+      body: { email, password },
+    });
+    const parsed = authSessionFromResponse(response);
+    if ("error" in parsed) return parsed.error;
+    set({ authSession: parsed.session });
+    return null;
+  },
+
+  refreshAuthSession: async () => {
+    const session = get().authSession;
+    if (!session) return "No active session.";
+    const response = await get().sendApiRequest({
+      method: "POST",
+      path: "/auth/refresh",
+      body: { refreshToken: session.refreshToken },
+    });
+    const parsed = authSessionFromResponse(response);
+    if ("error" in parsed) {
+      set({ authSession: null });
+      return parsed.error;
+    }
+    set({ authSession: parsed.session });
+    return null;
+  },
+
+  logoutAuthSession: async () => {
+    const session = get().authSession;
+    if (session) {
+      await get()
+        .sendApiRequest({
+          method: "POST",
+          path: "/auth/logout",
+          body: { refreshToken: session.refreshToken },
+        })
+        .catch(() => undefined);
+    }
+    set({ authSession: null });
   },
 
   addActor: async (input) => {
@@ -1782,6 +1871,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         runnerDrafts: {},
         lastApiResponse: null,
         lastIdorResult: null,
+        authSession: null,
         dbSize: bytes.byteLength,
         lastSavedAt: nowIso(),
         lastSaveError: null,

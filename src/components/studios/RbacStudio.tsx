@@ -8,6 +8,7 @@ import { StudioHeader } from "@/components/common/StudioHeader";
 import { SplitPane } from "@/components/common/SplitPane";
 import { PolicyMatrix } from "@/components/rbac/PolicyMatrix";
 import { TokenInspector } from "@/components/rbac/TokenInspector";
+import { AuthLifecycleCard } from "@/components/rbac/AuthLifecycleCard";
 import { IdorCard } from "@/components/rbac/IdorCard";
 import { Badge } from "@/components/ui/badge";
 import { fill, UI_TEXT } from "@/lib/i18n";
@@ -55,6 +56,7 @@ export function RbacStudio() {
       {compact ? (
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2 sm:p-3 3xl:p-4">
           <TokenInspector />
+          <AuthLifecycleCard />
           <PolicyMatrix compact />
           <IdorCard compact />
           <PolicyNotes tables={tables.length} actors={actors.length} />
@@ -71,6 +73,7 @@ export function RbacStudio() {
             second={
               <div className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto">
                 <TokenInspector />
+                <AuthLifecycleCard />
                 <IdorCard />
                 <PolicyNotes tables={tables.length} actors={actors.length} />
               </div>
