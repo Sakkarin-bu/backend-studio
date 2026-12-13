@@ -298,7 +298,7 @@ export function TopBar({
               aria-label={sm.modeLocal}
             >
               <Monitor className="size-3.5" />
-              <span className="hidden sm:inline">{sm.modeLocal}</span>
+              <span>{sm.modeLocal}</span>
             </Button>
             <Button
               size="sm"
@@ -308,7 +308,7 @@ export function TopBar({
               aria-label={sm.modeServer}
             >
               <Database className="size-3.5" />
-              <span className="hidden sm:inline">{sm.modeServer}</span>
+              <span>{sm.modeServer}</span>
             </Button>
           </div>
 
@@ -316,7 +316,7 @@ export function TopBar({
             <Button
               variant="ghost"
               size="sm"
-              className="hidden h-7 gap-1 px-2 text-[10px] text-muted-foreground md:inline-flex"
+              className="h-7 gap-1 px-2 text-[10px] text-muted-foreground"
               aria-label={sm.connectionBtn}
               onClick={() => setConnOpen(true)}
             >

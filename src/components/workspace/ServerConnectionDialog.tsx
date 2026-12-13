@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { UI_TEXT } from "@/lib/i18n";
+import { fill, UI_TEXT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 const DRIVER_OPTIONS: { value: ServerDriverKind; label: string; placeholder: string }[] = [
@@ -25,6 +25,15 @@ const DRIVER_OPTIONS: { value: ServerDriverKind; label: string; placeholder: str
   { value: "postgres", label: "PostgreSQL (Supabase/Neon)", placeholder: "postgresql://user:pass@host:5432/db" },
   { value: "mysql", label: "MySQL / MariaDB", placeholder: "mysql://user:pass@host:3306/db" },
 ];
+
+function urlLooksValid(driver: ServerDriverKind, url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (driver === "postgres") return /^postgres(ql)?:\/\//i.test(trimmed);
+  if (driver === "mysql") return /^mysql:\/\//i.test(trimmed);
+  if (driver === "libsql-http") return /^(libsql|https?):\/\//i.test(trimmed);
+  return true;
+}
 
 export function ServerConnectionDialog({
   open,
@@ -62,6 +71,11 @@ export function ServerConnectionDialog({
   };
 
   async function testConnection() {
+    if (!urlLooksValid(driver, draft.url)) {
+      setTestOk(false);
+      setTestResult(fill(t.connUrlInvalid, { driver }));
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     setTestOk(null);
@@ -89,8 +103,15 @@ export function ServerConnectionDialog({
 
   function save() {
     if (!draft.url) return;
+    if (!urlLooksValid(driver, draft.url)) {
+      setTestOk(false);
+      setTestResult(fill(t.connUrlInvalid, { driver }));
+      return;
+    }
     setServerConnection(draft);
-    onOpenChange(false);
+    setTestOk(true);
+    setTestResult(t.connectionSaved);
+    window.setTimeout(() => onOpenChange(false), 900);
   }
 
   const placeholder = DRIVER_OPTIONS.find((option) => option.value === driver)?.placeholder ?? "";
@@ -127,6 +148,9 @@ export function ServerConnectionDialog({
               className="h-9 font-mono text-[11px]"
               aria-label={t.urlLabel}
             />
+            <span className="block font-mono text-[9px] leading-relaxed text-muted-foreground">
+              {t.connectionUrlHint}
+            </span>
           </label>
           <label className="block space-y-1">
             <span className="text-[10px] font-medium text-muted-foreground">{t.tokenLabel}</span>
@@ -143,6 +167,11 @@ export function ServerConnectionDialog({
             <TriangleAlert className="mt-0.5 size-3 shrink-0" />
             {t.connectionStoredHint}
           </p>
+          {profile && (draft.driver !== profile.driver || draft.url !== profile.url) ? (
+            <p className="rounded border border-border bg-surface-sunken/60 px-2 py-1.5 text-[10px] leading-relaxed text-muted-foreground">
+              {t.connectionSwitchHint}
+            </p>
+          ) : null}
           {testResult ? (
             <p
               className={cn(

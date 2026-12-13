@@ -19,15 +19,15 @@ export const dynamic = "force-dynamic";
 const VALID_ROLES = new Set(["admin", "user", "moderator", "guest"]);
 
 export async function POST(request: Request) {
-  if (rateLimited(`register:${clientIp(request)}`)) {
-    return jsonError(429, "rate_limited", "Too many registration attempts. Try again shortly.");
-  }
   const db = getDbForRequest(request);
   await ensureSystemTables(db);
   const body = await parseJsonBody<{ name?: string; email?: string; password?: string; role?: string }>(request);
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = typeof body.password === "string" ? body.password : "";
   const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : email.split("@")[0];
+  if (rateLimited(`register:${clientIp(request)}:${email}`)) {
+    return jsonError(429, "rate_limited", "Too many registration attempts. Try again shortly.");
+  }
   if (!email.includes("@") || password.length < 8) {
     return jsonError(400, "invalid_input", "A valid email and a password of at least 8 characters are required.");
   }

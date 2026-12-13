@@ -1043,6 +1043,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           selectedTableId: meta.tables.find((table) => table.name === "users")?.id ?? meta.tables[0]?.id ?? null,
         });
 
+        if (meta.runtimeMode === "server") {
+          await get().refreshServerAuth();
+          if (get().serverAuthStatus === "authed") await get().connectServerMeta();
+        }
+
         const bytes = await sqlite.exportDb();
         set({ dbSize: bytes.byteLength, lastSavedAt: nowIso() });
         if (migratedShowcase) {
@@ -1081,11 +1086,6 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           });
         } catch {
           // No readable history yet — start with empty stacks.
-        }
-
-        if (get().runtimeMode === "server") {
-          await get().refreshServerAuth();
-          if (get().serverAuthStatus === "authed") await get().connectServerMeta();
         }
 
         startMockBridge(
@@ -1384,6 +1384,14 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           return;
         }
       }
+      // A token minted by a different database (user switched connections)
+      // is rejected here — drop it so it cannot shadow the cookie login.
+      try {
+        window.localStorage.removeItem("bs-server-token");
+        window.sessionStorage.removeItem("bs-server-token");
+      } catch {
+        // ignore
+      }
       set({ serverUser: null, serverAuthStatus: "guest" });
       const status = await serverFetch("/api/auth/status").catch(() => null);
       if (status?.ok) {
@@ -1415,6 +1423,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       }
     }
     set({ serverUser: body.user, serverAuthStatus: "authed", serverHasAdmin: true });
+    // Pull the server-side design immediately so the studio (ER graph etc.)
+    // shows the connected workspace, not the stale local cache.
+    await get().connectServerMeta();
     return null;
   },
 

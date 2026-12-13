@@ -16,14 +16,14 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
-  if (rateLimited(`login:${clientIp(request)}`)) {
-    return jsonError(429, "rate_limited", "Too many login attempts. Try again shortly.");
-  }
   const db = getDbForRequest(request);
   await ensureSystemTables(db);
   const body = await parseJsonBody<{ email?: string; password?: string }>(request);
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = typeof body.password === "string" ? body.password : "";
+  if (rateLimited(`login:${clientIp(request)}:${email}`)) {
+    return jsonError(429, "rate_limited", "Too many login attempts. Try again shortly.");
+  }
   const generic = () => jsonError(401, "invalid_credentials", "Email or password is incorrect.");
 
   const user = email ? await findUserByEmail(db, email) : null;

@@ -132,7 +132,7 @@ export function ServerGate() {
         )}
 
         <label className="block space-y-1">
-          <span className="text-[10px] font-medium text-muted-foreground">{t.modeServer} URL</span>
+          <span className="text-[10px] font-medium text-muted-foreground">{t.serverOriginLabel}</span>
           <Input
             value={urlDraft}
             onChange={(event) => setUrlDraft(event.target.value)}

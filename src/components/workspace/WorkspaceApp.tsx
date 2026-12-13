@@ -223,6 +223,9 @@ export function WorkspaceApp() {
     );
   }
 
+  if (runtimeMode === "server" && serverAuthStatus === "unknown") {
+    return <BootScreen error={null} onRetry={() => window.location.reload()} />;
+  }
   if (runtimeMode === "server" && serverAuthStatus !== "authed") {
     return <ServerGate />;
   }
