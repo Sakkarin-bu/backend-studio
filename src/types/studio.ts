@@ -186,6 +186,7 @@ export interface StepRunResult {
   /** null means skipped (never sent). */
   passed: boolean | null;
   error?: string;
+  notes?: string[];
   assertions: AssertionResult[];
 }
 

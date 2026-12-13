@@ -19,6 +19,8 @@ import type {
   AuthSettings,
   AuthSessionState,
   TestScenario,
+  ScenarioRunResult,
+  StepRunResult,
   TraceEntry,
   TraceStep,
   RedoEntry,
@@ -65,6 +67,7 @@ import {
 } from "@/lib/engine/rbac-evaluator";
 import { createActorToken, decodeJwt } from "@/lib/crypto/hash-engine";
 import { DEFAULT_AUTH_SETTINGS, resolveAuthSettings } from "@/lib/engine/auth-service";
+import { evaluateAssertion, extractValue, renderTemplate, templateVars } from "@/lib/engine/scenario";
 import { prepareRecord } from "@/lib/engine/validator";
 import { samplePayload } from "@/lib/engine/sample-payload";
 import {
@@ -122,6 +125,13 @@ interface StudioStore {
   authSettings: AuthSettings;
   scenarios: TestScenario[];
   variables: Record<string, string>;
+  lastScenarioRun: ScenarioRunResult | null;
+  scenarioRunning: boolean;
+  upsertScenario: (scenario: TestScenario) => void;
+  deleteScenario: (id: string) => void;
+  setWorkspaceVariable: (key: string, value: string) => void;
+  deleteWorkspaceVariable: (key: string) => void;
+  runScenario: (id: string) => Promise<ScenarioRunResult | null>;
   authSession: AuthSessionState | null;
   setAuthSettings: (patch: Partial<AuthSettings>) => void;
   loginWithPassword: (email: string, password: string) => Promise<string | null>;
@@ -203,7 +213,7 @@ interface StudioStore {
   setRunnerDraft: (routeId: string, patch: Partial<RunnerDraft>) => void;
   setExternalTarget: (target: ExternalApiTarget | null) => void;
   setLanguage: (language: Lang) => void;
-  sendApiRequest: (input: { method: HttpMethod; path: string; body?: unknown }) => Promise<MockApiResponse>;
+  sendApiRequest: (input: { method: HttpMethod; path: string; body?: unknown; bearerToken?: string | null }) => Promise<MockApiResponse>;
   recordApiResult: (response: MockApiResponse, request: MockApiRequest) => void;
   runIdorProbe: () => Promise<IdorProbeResult | null>;
 }
@@ -557,6 +567,10 @@ async function restoreWorkspaceData(snap: WorkspaceSnapshotData): Promise<void> 
     activeActorId,
     tokenMode: meta.tokenMode,
     authSettings: meta.authSettings,
+    scenarios: meta.scenarios,
+    variables: meta.variables,
+    lastScenarioRun: null,
+    scenarioRunning: false,
     workspaceCreatedAt: meta.createdAt,
     runnerDrafts: Object.fromEntries(
       Object.entries(state.runnerDrafts).filter(([routeId]) =>
@@ -774,6 +788,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   authSettings: { ...DEFAULT_AUTH_SETTINGS },
   scenarios: [],
   variables: {},
+  lastScenarioRun: null,
+  scenarioRunning: false,
   authSession: null,
   activeToken: null,
   tokenError: null,
@@ -1058,6 +1074,156 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         .catch(() => undefined);
     }
     set({ authSession: null });
+  },
+
+  upsertScenario: (scenario) => {
+    set((state) => ({
+      scenarios: state.scenarios.some((candidate) => candidate.id === scenario.id)
+        ? state.scenarios.map((candidate) => (candidate.id === scenario.id ? scenario : candidate))
+        : [...state.scenarios, scenario],
+    }));
+    scheduleMetaSave();
+  },
+
+  deleteScenario: (id) => {
+    set((state) => ({
+      scenarios: state.scenarios.filter((candidate) => candidate.id !== id),
+      lastScenarioRun: state.lastScenarioRun?.scenarioId === id ? null : state.lastScenarioRun,
+    }));
+    scheduleMetaSave();
+  },
+
+  setWorkspaceVariable: (key, value) => {
+    const trimmed = key.trim();
+    if (!trimmed) return;
+    set((state) => {
+      const variables = { ...state.variables };
+      if (value === "") delete variables[trimmed];
+      else variables[trimmed] = value;
+      return { variables };
+    });
+    scheduleMetaSave();
+  },
+
+  deleteWorkspaceVariable: (key) => {
+    set((state) => {
+      if (!(key in state.variables)) return state;
+      const variables = { ...state.variables };
+      delete variables[key];
+      return { variables };
+    });
+    scheduleMetaSave();
+  },
+
+  runScenario: async (id) => {
+    if (get().scenarioRunning) return null;
+    const scenario = get().scenarios.find((candidate) => candidate.id === id);
+    if (!scenario) return null;
+    set({ scenarioRunning: true });
+    const startedAt = nowIso();
+    const vars: Record<string, string> = { ...get().variables };
+    const stepResults: StepRunResult[] = [];
+    let stopped = false;
+
+    const failStep = (step: TestScenario["steps"][number], error: string): StepRunResult => ({
+      stepId: step.id,
+      name: step.name,
+      status: null,
+      passed: false,
+      error,
+      assertions: [],
+    });
+
+    for (const step of scenario.steps) {
+      if (stopped) {
+        stepResults.push({ stepId: step.id, name: step.name, status: null, passed: null, assertions: [] });
+        continue;
+      }
+      const referenced = [...templateVars(step.path), ...templateVars(step.body)];
+      const missing = [...new Set(referenced)].filter((name) => !(name in vars));
+      if (missing.length > 0) {
+        stepResults.push(failStep(step, `Undefined variable(s): ${missing.join(", ")}`));
+        if (scenario.stopOnFailure) stopped = true;
+        continue;
+      }
+
+      let bearerToken: string | null | undefined = undefined;
+      let stepError: string | undefined;
+      if (step.auth === "none") {
+        bearerToken = null;
+      } else if (step.auth === "session") {
+        const token = get().authSession?.accessToken;
+        if (!token) stepError = "No auth session — sign in in the RBAC studio first.";
+        else bearerToken = token;
+      } else if (step.auth === "variable") {
+        const token = vars[step.tokenVar];
+        if (!token) stepError = `Variable "${step.tokenVar}" has no token value.`;
+        else bearerToken = token;
+      }
+
+      let parsedBody: unknown = undefined;
+      const renderedBody = renderTemplate(step.body, vars);
+      if (!stepError && renderedBody.trim()) {
+        try {
+          parsedBody = JSON.parse(renderedBody) as unknown;
+        } catch (error) {
+          stepError = error instanceof Error ? error.message : "Invalid JSON body";
+        }
+      }
+      if (stepError) {
+        stepResults.push(failStep(step, stepError));
+        if (scenario.stopOnFailure) stopped = true;
+        continue;
+      }
+
+      let response: MockApiResponse;
+      try {
+        response = await get().sendApiRequest({
+          method: step.method,
+          path: renderTemplate(step.path, vars),
+          body: parsedBody,
+          bearerToken,
+        });
+      } catch (error) {
+        stepResults.push(failStep(step, error instanceof Error ? error.message : String(error)));
+        if (scenario.stopOnFailure) stopped = true;
+        continue;
+      }
+
+      const ctx = { status: response.status, body: response.body, headers: response.headers };
+      const notes: string[] = [];
+      for (const extraction of step.extractions) {
+        const value = extractValue(extraction, ctx);
+        if (value === undefined) {
+          notes.push(`Extraction "${extraction.varName}" found nothing at ${extraction.source} ${extraction.path}`);
+        } else {
+          vars[extraction.varName] = value;
+        }
+      }
+      const assertions = step.assertions.map((assertion) => evaluateAssertion(assertion, ctx));
+      const passed = assertions.every((assertion) => assertion.passed);
+      stepResults.push({
+        stepId: step.id,
+        name: step.name,
+        status: response.status,
+        passed,
+        ...(notes.length ? { notes } : {}),
+        assertions,
+      });
+      if (!passed && scenario.stopOnFailure) stopped = true;
+    }
+
+    const result: ScenarioRunResult = {
+      scenarioId: id,
+      startedAt,
+      finishedAt: nowIso(),
+      passedCount: stepResults.filter((step) => step.passed === true).length,
+      failedCount: stepResults.filter((step) => step.passed === false).length,
+      skippedCount: stepResults.filter((step) => step.passed === null).length,
+      steps: stepResults,
+    };
+    set({ lastScenarioRun: result, scenarioRunning: false });
+    return result;
   },
 
   addActor: async (input) => {
@@ -1892,6 +2058,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         activeActorId: meta.activeActorId,
         tokenMode: meta.tokenMode,
         authSettings: resolveAuthSettings(meta.authSettings),
+        scenarios: meta.scenarios ?? [],
+        variables: meta.variables ?? {},
         workspaceCreatedAt: meta.createdAt,
         snapshots: [],
         traces: [],
@@ -1901,6 +2069,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         lastApiResponse: null,
         lastIdorResult: null,
         authSession: null,
+        lastScenarioRun: null,
+        scenarioRunning: false,
         dbSize: bytes.byteLength,
         lastSavedAt: nowIso(),
         lastSaveError: null,
@@ -2049,10 +2219,17 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   sendApiRequest: async (input) => {
     const state = get();
     const activeActor = state.actors.find((candidate) => candidate.id === state.activeActorId);
-    if (state.activeActorId !== "actor_guest" && !isBypassActor(activeActor) && !state.activeToken) {
+    // bearerToken override (scenarios): undefined = actor behavior, null =
+    // force anonymous, string = use as-is without minting a lab token.
+    if (
+      input.bearerToken === undefined &&
+      state.activeActorId !== "actor_guest" &&
+      !isBypassActor(activeActor) &&
+      !state.activeToken
+    ) {
       await get().generateToken();
     }
-    const token = get().activeToken;
+    const token = input.bearerToken !== undefined ? input.bearerToken : get().activeToken;
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (token) headers.authorization = `Bearer ${token}`;
     const path = input.path.startsWith("/") ? input.path : `/${input.path}`;
