@@ -158,8 +158,8 @@ export function TopBar({
 
   return (
     <TooltipProvider delayDuration={250}>
-      <header className="grid h-[52px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] shrink-0 items-center gap-1.5 border-b border-border bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:bg-background/85 short:h-[44px] sm:px-3 3xl:h-[56px] 3xl:px-5">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="relative flex h-[52px] shrink-0 items-center gap-1.5 overflow-hidden border-b border-border bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:bg-background/85 short:h-[44px] sm:px-3 3xl:h-[56px] 3xl:px-5 md:grid md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:overflow-visible">
+        <div className="relative z-20 flex h-full shrink-0 items-center gap-2 bg-background pr-2 shadow-[6px_0_10px_-6px_rgba(0,0,0,0.45)] md:bg-transparent md:pr-0 md:shadow-none">
           <div className="relative flex size-7 items-center justify-center rounded-[7px] bg-gradient-to-br from-[#46a381] to-[#2f7a5c] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] 3xl:size-8">
             <Boxes className="size-4" />
           </div>
@@ -198,7 +198,8 @@ export function TopBar({
         </div>
         </div>
 
-        <div className="flex min-w-0 items-center gap-1.5 justify-self-center">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:contents">
+        <div className="flex shrink-0 items-center gap-1.5 justify-self-center">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -206,7 +207,7 @@ export function TopBar({
                 size="icon-sm"
                 disabled={undoStack.length === 0}
                 onClick={() => void undoAction()}
-                className="hidden text-muted-foreground md:inline-flex"
+                className="shrink-0 text-muted-foreground"
                 aria-label={tb.undo}
               >
                 <Undo2 />
@@ -223,7 +224,7 @@ export function TopBar({
                 size="icon-sm"
                 disabled={redoStack.length === 0}
                 onClick={() => void redoAction()}
-                className="hidden text-muted-foreground md:inline-flex"
+                className="shrink-0 text-muted-foreground"
                 aria-label={tb.redo}
               >
                 <Redo2 />
@@ -238,7 +239,7 @@ export function TopBar({
 
           <div className="hidden items-center gap-1 text-[10.5px] text-muted-foreground md:flex">
             <studio.icon className="size-3.5" />
-            <span className="hidden font-medium text-foreground lg:inline">{studio.label}</span>
+            <span className="font-medium text-foreground">{studio.label}</span>
             <ChevronRight className="size-3 text-muted-foreground/50 lg:hidden" />
           </div>
 
@@ -254,7 +255,7 @@ export function TopBar({
                 aria-label={tb.traceTitle}
               >
                 <ScrollText />
-                <span className="hidden text-[11px] font-medium sm:inline">{tb.trace}</span>
+                <span className="text-[11px] font-medium">{tb.trace}</span>
                 {traces.length > 0 ? (
                   <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-secondary px-1 font-mono text-[8.5px] tabular">
                     {traces.length}
@@ -286,7 +287,7 @@ export function TopBar({
           </Tooltip>
 
           <div
-            className="flex items-center gap-0.5 rounded-md border border-border bg-surface-sunken p-0.5"
+            className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-sunken p-0.5"
             role="group"
             aria-label={`${sm.modeLocal} / ${sm.modeServer}`}
           >
@@ -353,7 +354,7 @@ export function TopBar({
             aria-label={tb.export}
           >
             <Download />
-            <span className="hidden text-[11px] sm:inline">{tb.export}</span>
+            <span className="text-[11px]">{tb.export}</span>
           </Button>
 
           <Button
@@ -373,7 +374,7 @@ export function TopBar({
 
         </div>
 
-        <div className="flex min-w-0 items-center gap-1.5 justify-self-end">
+        <div className="flex shrink-0 items-center gap-1.5 justify-self-end">
           <div className="mx-0.5 h-5 w-px bg-border" />
 
           <ActorSwitcher />
@@ -383,10 +384,11 @@ export function TopBar({
               size="icon-sm"
               onClick={() => setNavCollapsed(!navCollapsed)}
               aria-label={navCollapsed ? tb.navExpand : tb.navCollapse}
-              className="hidden text-muted-foreground md:inline-flex"
+              className="shrink-0 text-muted-foreground"
             >
               {navCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
             </Button>
+        </div>
         </div>
       </header>
       <ServerConnectionDialog open={connOpen} onOpenChange={setConnOpen} />
