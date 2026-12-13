@@ -65,6 +65,7 @@ export function RbacStudio() {
             initial={64}
             min={44}
             max={78}
+            secondMaxPx={560}
             dividerLabel="Resize security side panel"
             first={<PolicyMatrix />}
             second={

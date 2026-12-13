@@ -113,6 +113,7 @@ export function ApiStudio() {
           initial={69}
           min={52}
           max={84}
+          secondMaxPx={560}
           dividerLabel="Resize endpoint configuration"
           first={
             <div className="flex h-full min-h-0">

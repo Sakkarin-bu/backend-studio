@@ -14,6 +14,14 @@ export interface SplitPaneProps {
   dividerLabel?: string;
   secondClassName?: string;
   firstClassName?: string;
+  /**
+   * Absolute ceiling (px) for the second pane on horizontal splits. Percent
+   * geometry alone lets a side panel balloon on 2K/4K/TV widths (38% of a
+   * 3840px viewport is ~1460px of editor nobody needs); past the cap the
+   * panel stops growing and the first pane (canvas/main area) absorbs the
+   * rest. Inert below the cap, where dragging tracks the pointer as before.
+   */
+  secondMaxPx?: number;
 }
 
 /**
@@ -31,7 +39,9 @@ export function SplitPane({
   dividerLabel = "Resize panes",
   firstClassName,
   secondClassName,
+  secondMaxPx,
 }: SplitPaneProps) {
+  const capped = secondMaxPx !== undefined && direction === "horizontal";
   const containerRef = React.useRef<HTMLDivElement>(null);
   const [percent, setPercent] = React.useState(initial);
   const [dragging, setDragging] = React.useState(false);
@@ -41,13 +51,22 @@ export function SplitPane({
       const element = containerRef.current;
       if (!element) return;
       const rect = element.getBoundingClientRect();
+      if (capped) {
+        // Geometry is driven from the right edge: the second pane may not
+        // exceed its px cap, so past the cap the divider pins at the cap
+        // boundary instead of leaving the pointer behind.
+        const floor = Math.min(280, rect.width * 0.25);
+        const secondPx = Math.min(secondMaxPx, Math.max(floor, rect.width - (clientX - rect.left)));
+        setPercent(((rect.width - secondPx) / Math.max(rect.width, 1)) * 100);
+        return;
+      }
       const raw =
         direction === "horizontal"
           ? ((clientX - rect.left) / rect.width) * 100
           : ((clientY - rect.top) / rect.height) * 100;
       setPercent(Math.min(max, Math.max(min, raw)));
     },
-    [direction, max, min],
+    [direction, max, min, capped, secondMaxPx],
   );
 
   React.useEffect(() => {
@@ -79,6 +98,20 @@ export function SplitPane({
       direction === "horizontal" ? event.key === "ArrowRight" : event.key === "ArrowDown";
     if (!decrease && !increase) return;
     event.preventDefault();
+    if (capped) {
+      const width = containerRef.current?.getBoundingClientRect().width ?? 0;
+      if (width > 0) {
+        const floor = Math.min(280, width * 0.25);
+        const delta = event.shiftKey ? 48 : 12;
+        const currentSecond = Math.min(secondMaxPx, ((100 - percent) / 100) * width);
+        const nextSecond = Math.min(
+          secondMaxPx,
+          Math.max(floor, currentSecond + (increase ? -delta : delta)),
+        );
+        setPercent(((width - nextSecond) / width) * 100);
+        return;
+      }
+    }
     setPercent((current) =>
       Math.min(max, Math.max(min, current + (increase ? step : -step))),
     );
@@ -88,15 +121,24 @@ export function SplitPane({
     <div
       ref={containerRef}
       className={cn(
-        "flex min-h-0 min-w-0 flex-1 overflow-hidden",
-        direction === "horizontal" ? "flex-row" : "flex-col",
+        "min-h-0 min-w-0 flex-1 overflow-hidden",
+        capped ? "grid" : "flex",
+        !capped && (direction === "horizontal" ? "flex-row" : "flex-col"),
         dragging && "select-none",
         className,
       )}
+      style={
+        capped
+          ? {
+              gridTemplateColumns: `minmax(0, 1fr) 1px minmax(0, min(${100 - percent}%, ${secondMaxPx}px))`,
+              gridTemplateRows: "minmax(0, 1fr)",
+            }
+          : undefined
+      }
     >
       <div
-        className={cn("flex min-h-0 min-w-0 flex-col overflow-hidden", firstClassName)}
-        style={{ flexBasis: `${percent}%`, flexGrow: 0, flexShrink: 0 }}
+        className={cn("flex min-h-0 min-w-0 flex-col overflow-hidden", capped && "h-full", firstClassName)}
+        style={capped ? undefined : { flexBasis: `${percent}%`, flexGrow: 0, flexShrink: 0 }}
       >
         {first}
       </div>
@@ -117,6 +159,7 @@ export function SplitPane({
         className={cn(
           "group relative z-10 flex shrink-0 items-center justify-center bg-border transition-colors hover:bg-primary/40 focus-visible:bg-primary/40 focus-visible:outline-none",
           direction === "horizontal" ? "w-px cursor-col-resize coarse:w-3" : "h-px cursor-row-resize coarse:h-3",
+          capped && "justify-self-center",
         )}
       >
         <span
@@ -128,7 +171,13 @@ export function SplitPane({
         />
         <span className="sr-only">{dividerLabel}</span>
       </div>
-      <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", secondClassName)}>
+      <div
+        className={cn(
+          "flex min-h-0 min-w-0 flex-col overflow-hidden",
+          capped ? "h-full" : "flex-1",
+          secondClassName,
+        )}
+      >
         {second}
       </div>
     </div>

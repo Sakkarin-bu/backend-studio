@@ -407,6 +407,7 @@ export function ErStudio() {
           initial={62}
           min={38}
           max={78}
+          secondMaxPx={680}
           firstClassName="bg-surface-sunken/20"
           secondClassName="bg-background"
           dividerLabel="Resize schema editor"
