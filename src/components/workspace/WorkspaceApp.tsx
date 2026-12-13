@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { NAV_ITEMS, navItemsFor } from "@/components/workspace/nav-items";
 import { detectLanguage, UI_TEXT } from "@/lib/i18n";
 import { StudioBoundary } from "@/components/common/StudioBoundary";
+import { MiniApp } from "@/components/miniapp/MiniApp";
 import { clearWorkspace } from "@/lib/db/indexeddb-store";
 
 function BootScreen({ error, onRetry }: { error: string | null; onRetry: () => void }) {
@@ -148,6 +149,7 @@ export function WorkspaceApp() {
   const language = useStudioStore((state) => state.language);
   const view = useStudioStore((state) => state.view);
   const setView = useStudioStore((state) => state.setView);
+  const miniAppOpen = useStudioStore((state) => state.miniAppOpen);
 
   const [exportOpen, setExportOpen] = React.useState(false);
   const [snapshotsOpen, setSnapshotsOpen] = React.useState(false);
@@ -221,7 +223,11 @@ export function WorkspaceApp() {
   }
 
   return (
-    <div className="hinge-safe relative flex h-dvh flex-col overflow-hidden bg-background">
+    <>
+    <div
+      className={`hinge-safe relative flex h-dvh flex-col overflow-hidden bg-background${miniAppOpen ? " hidden" : ""}`}
+      aria-hidden={miniAppOpen || undefined}
+    >
       <TopBar onOpenExport={() => setExportOpen(true)} onOpenSnapshots={() => setSnapshotsOpen(true)} />
       <div className="flex min-h-0 flex-1">
         <NavRail />
@@ -281,5 +287,7 @@ export function WorkspaceApp() {
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} />
       <SnapshotDialog open={snapshotsOpen} onOpenChange={setSnapshotsOpen} />
     </div>
+    {miniAppOpen ? <MiniApp /> : null}
+    </>
   );
 }
