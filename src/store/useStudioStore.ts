@@ -85,7 +85,7 @@ import {
   starterRoutes,
   starterTables,
 } from "@/lib/starter/coursehub-seed";
-import { makeId, nowIso, quoteIdent, toNumber } from "@/lib/utils";
+import { downloadBytes, makeId, nowIso, quoteIdent, toNumber } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { fill, LANGUAGE_STORAGE_KEY, UI_TEXT, type Lang } from "@/lib/i18n";
 
@@ -134,6 +134,9 @@ interface StudioStore {
   setWorkspaceVariable: (key: string, value: string) => void;
   deleteWorkspaceVariable: (key: string) => void;
   runScenario: (id: string) => Promise<ScenarioRunResult | null>;
+  exportDatabaseFile: () => Promise<void>;
+  importDatabaseFile: (file: File) => Promise<string | null>;
+  importRows: (tableName: string, rows: Record<string, unknown>[]) => Promise<string | null>;
   authSession: AuthSessionState | null;
   setAuthSettings: (patch: Partial<AuthSettings>) => void;
   loginWithPassword: (email: string, password: string) => Promise<string | null>;
@@ -1228,6 +1231,91 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     };
     set({ lastScenarioRun: result, scenarioRunning: false });
     return result;
+  },
+
+  exportDatabaseFile: async () => {
+    const bytes = await sqlite.exportDb();
+    downloadBytes("backend-studio.sqlite", bytes, "application/vnd.sqlite3");
+  },
+
+  importDatabaseFile: async (file) => {
+    const before = await captureWorkspace().catch(() => null);
+    if (before) await takeBackup(`Before database import ${new Date().toLocaleTimeString()}`);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.byteLength === 0) throw new Error("The selected file is empty.");
+      await sqlite.importDb(bytes);
+    } catch (error) {
+      // The worker swaps its DB handle before probing, so a corrupt file
+      // leaves it unusable — put the captured bytes back before reporting.
+      if (before) await sqlite.importDb(before.bytes).catch(() => undefined);
+      const message = error instanceof Error ? error.message : String(error);
+      toast(toastText().dbImportFailed, { description: message, variant: "error" });
+      return message;
+    }
+    await syncSchemaFromDb();
+    await get().refreshRowCounts();
+    await get().generateToken();
+    set((previous) => ({
+      dbRevision: previous.dbRevision + 1,
+      dataRevision: previous.dataRevision + 1,
+      authSession: null,
+      lastScenarioRun: null,
+    }));
+    await get().flushPersistence().catch(() => undefined);
+    toast(toastText().dbImported, { description: toastText().dbImportedDesc, variant: "success" });
+    if (before) await pushUndo(toastText().dbImported, before);
+    return null;
+  },
+
+  importRows: async (tableName, rows) => {
+    const table = get().tables.find((candidate) => candidate.name === tableName);
+    if (!table) return "Table not found.";
+    if (rows.length === 0) return "No rows to import.";
+    const undoBefore = await captureWorkspace().catch(() => null);
+    try {
+      // Validate everything first: one bad row aborts the import untouched.
+      const statements: { sql: string; bind: unknown[] }[] = [];
+      for (let index = 0; index < rows.length; index += 1) {
+        const payload: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(rows[index] as Record<string, unknown>)) {
+          if (value !== "") payload[key] = value;
+        }
+        const prepared = await prepareRecord(table, payload, "create");
+        const issue = prepared.issues[0];
+        if (issue) return `Row ${index + 1}: ${issue.message}`;
+        const columns = Object.keys(prepared.values);
+        statements.push(
+          columns.length > 0
+            ? {
+                sql: `INSERT INTO ${quoteIdent(table.name)} (${columns.map(quoteIdent).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
+                bind: columns.map((column) => prepared.values[column]),
+              }
+            : { sql: `INSERT INTO ${quoteIdent(table.name)} DEFAULT VALUES`, bind: [] },
+        );
+      }
+      await sqlite.execScript("BEGIN;");
+      try {
+        for (const statement of statements) {
+          await sqlite.exec(statement.sql, statement.bind);
+        }
+        await sqlite.execScript("COMMIT;");
+      } catch (error) {
+        await sqlite.execScript("ROLLBACK;").catch(() => undefined);
+        throw error;
+      }
+      await get().refreshRowCounts();
+      set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
+      scheduleDbSave();
+      toast(toastText().rowsImported, {
+        description: fill(toastText().rowsImportedDesc, { count: rows.length, table: table.name }),
+        variant: "success",
+      });
+      if (undoBefore) await pushUndo(toastText().rowsImported, undoBefore);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
   },
 
   addActor: async (input) => {

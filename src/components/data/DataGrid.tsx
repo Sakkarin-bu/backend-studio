@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Database,
+  Download,
   EyeOff,
   KeyRound,
   Loader2,
@@ -23,7 +24,8 @@ import type { ColumnSchema, TableSchema } from "@/types/studio";
 import { useStudioStore } from "@/store/useStudioStore";
 import { sqlite } from "@/lib/db/sqlite-client";
 import { childForeignKeys, primaryKeyOf } from "@/lib/db/schema-compiler";
-import { quoteIdent } from "@/lib/utils";
+import { downloadText, quoteIdent } from "@/lib/utils";
+import { parseCsv, parseJsonRows, toCsv } from "@/lib/db/csv";
 import { Panel, PanelHeader } from "@/components/common/Panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +39,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { fill, UI_TEXT } from "@/lib/i18n";
@@ -529,6 +538,9 @@ export function DataGrid({ table }: { table: TableSchema | null }) {
   const t = UI_TEXT[language].grid;
   const dataRevision = useStudioStore((state) => state.dataRevision);
   const seedRows = useStudioStore((state) => state.seedRows);
+  const importRows = useStudioStore((state) => state.importRows);
+  const importDatabaseFile = useStudioStore((state) => state.importDatabaseFile);
+  const exportDatabaseFile = useStudioStore((state) => state.exportDatabaseFile);
   const refreshRowCounts = useStudioStore((state) => state.refreshRowCounts);
 
   const [rows, setRows] = React.useState<Row[]>([]);
@@ -549,6 +561,34 @@ export function DataGrid({ table }: { table: TableSchema | null }) {
   const [fetchTick, setFetchTick] = React.useState(0);
 
   const pk = table ? primaryKeyOf(table) : null;
+
+  const rowsInputRef = React.useRef<HTMLInputElement>(null);
+  const dbInputRef = React.useRef<HTMLInputElement>(null);
+
+  async function handleRowsFile(file: File) {
+    if (!table) return;
+    try {
+      const text = await file.text();
+      const parsed = /\.json$/i.test(file.name) ? parseJsonRows(text) : parseCsv(text);
+      const error = await importRows(table.name, parsed);
+      if (error) setError(error);
+      else setFetchTick((tick) => tick + 1);
+    } catch (fileError) {
+      setError(fileError instanceof Error ? fileError.message : String(fileError));
+    }
+  }
+
+  async function handleDbFile(file: File) {
+    const error = await importDatabaseFile(file);
+    if (error) setError(error);
+    else setFetchTick((tick) => tick + 1);
+  }
+
+  async function handleExportCsv() {
+    if (!table) return;
+    const result = await sqlite.exec(`SELECT * FROM ${quoteIdent(table.name)}`);
+    downloadText(`${table.name}.csv`, `\uFEFF${toCsv(table.columns.map((column) => column.name), result.rows)}`);
+  }
 
   React.useEffect(() => {
     setPage(1);
@@ -682,6 +722,23 @@ export function DataGrid({ table }: { table: TableSchema | null }) {
           } · foreign_keys ON`}
           actions={
             <>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="sm" className="h-6 gap-1 px-1.5 text-[9.5px]">
+                    <ArrowUpDown className="size-3" />
+                    {t.importExport}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => rowsInputRef.current?.click()}>
+                    {t.importRows}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void handleExportCsv()}>{t.exportCsv}</DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => void exportDatabaseFile()}>{t.exportDb}</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => dbInputRef.current?.click()}>{t.importDb}</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -930,6 +987,31 @@ export function DataGrid({ table }: { table: TableSchema | null }) {
         row={deleteTarget}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         onDeleted={() => setFetchTick((tick) => tick + 1)}
+      />
+
+      <input
+        ref={rowsInputRef}
+        type="file"
+        accept=".csv,.json,text/csv,application/json"
+        className="hidden"
+        aria-label={t.importRows}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void handleRowsFile(file);
+        }}
+      />
+      <input
+        ref={dbInputRef}
+        type="file"
+        accept=".sqlite,.db,application/vnd.sqlite3,application/x-sqlite3"
+        className="hidden"
+        aria-label={t.importDb}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void handleDbFile(file);
+        }}
       />
 
       <AddRowDialog
