@@ -7,8 +7,9 @@ import { syncTablesFromDb, type DbTableInfo } from "@/lib/db/schema-sync";
 import { splitSqlStatements, translateMysqlToSqlite } from "@/lib/db/mysql-compat";
 import { buildCreateTable, defaultLiteral } from "@/lib/db/schema-compiler";
 import { DEFAULT_AUTH_SETTINGS } from "@/lib/engine/auth-service";
+import { evaluateAssertion, extractValue, getPathValue, renderTemplate, templateVars, type AssertionResult } from "@/lib/engine/scenario";
 import { generateExportBundle } from "@/lib/exporter/generators";
-import type { MockApiRequest, MockApiResponse, QueryResult } from "@/types/studio";
+import type { MockApiRequest, MockApiResponse, QueryResult, ScenarioAssertion } from "@/types/studio";
 
 const sqlite3 = await sqlite3InitModule({ print: () => undefined });
 const db = new sqlite3.oo1.DB(":memory:");
@@ -530,6 +531,54 @@ check(
   "sql sync keeps existing column metadata",
   synced.tables.find((table) => table.name === "courses")?.columns.find((column) => column.name === "price")?.validation.min === 0,
 );
+
+// --- Scenario helpers: templating, dot-paths, assertions -------------------
+{
+  check("scenario template renders", renderTemplate("/x/{{ id }}", { id: "7" }) === "/x/7");
+  check("scenario template vars listed", JSON.stringify(templateVars("/{{a}}/{{b}}/{{a}}")) === JSON.stringify(["a", "b"]));
+  check("scenario path resolves array index", getPathValue({ data: [{ id: 3 }] }, "data.0.id") === 3);
+  check("scenario path missing is undefined", getPathValue({ a: 1 }, "a.b.c") === undefined);
+  const simCtx = { status: 201, body: { data: { title: "Hi", price: 42 } }, headers: { "x-actor-role": "user" } };
+  const simAssert = (partial: Partial<ScenarioAssertion>): AssertionResult =>
+    evaluateAssertion({ id: "a", type: "field", path: "", op: "eq", expected: "", ...partial }, simCtx);
+  check("scenario assert status eq", simAssert({ type: "status", op: "eq", expected: "201" }).passed);
+  check("scenario assert field eq", simAssert({ path: "data.title", op: "eq", expected: "Hi" }).passed);
+  check("scenario assert field gt", simAssert({ path: "data.price", op: "gt", expected: "10" }).passed);
+  check("scenario assert field contains", simAssert({ path: "data.title", op: "contains", expected: "H" }).passed);
+  check("scenario assert field exists", simAssert({ path: "data.title", op: "exists" }).passed);
+  check("scenario assert field missing fails", !simAssert({ path: "data.nope", op: "exists" }).passed);
+  check("scenario assert header case-insensitive", simAssert({ type: "header", path: "X-Actor-Role", op: "eq", expected: "user" }).passed);
+  check("scenario assert failure message has actual", simAssert({ path: "data.price", op: "eq", expected: "1" }).message.includes("42"));
+  check("scenario extract stringifies", extractValue({ id: "e1", varName: "v", source: "body", path: "data.price" }, simCtx) === "42");
+  check("scenario extract missing undefined", extractValue({ id: "e2", varName: "v", source: "body", path: "nope" }, simCtx) === undefined);
+
+  // Simulated end-to-end: register -> login -> extract token -> authorized create -> assert.
+  // (A fresh user: earlier checks in this suite already rotated alice's password.)
+  await call("POST", "/auth/register", { body: { email: "sim@x.dev", password: "hunter2-rocks" } });
+  const simLogin = await call("POST", "/auth/login", { body: { email: "sim@x.dev", password: "hunter2-rocks" } });
+  const simToken = extractValue(
+    { id: "s1", varName: "token", source: "body", path: "accessToken" },
+    { status: simLogin.status, body: simLogin.body, headers: simLogin.headers },
+  );
+  check("scenario sim login extracts token", typeof simToken === "string" && simToken.length > 0, simLogin.status);
+  const simCreate = await call("POST", "/courses", {
+    token: simToken,
+    body: { title: "Scenario sim course", price: 10, status: "draft", owner_id: 1 },
+  });
+  check(
+    "scenario sim create asserts 201",
+    evaluateAssertion(
+      { id: "s2", type: "status", path: "", op: "eq", expected: "201" },
+      { status: simCreate.status, body: simCreate.body, headers: simCreate.headers },
+    ).passed,
+    simCreate.status,
+  );
+  const simCourseId = extractValue(
+    { id: "s3", varName: "courseId", source: "body", path: "data.id" },
+    { status: simCreate.status, body: simCreate.body, headers: simCreate.headers },
+  );
+  check("scenario sim extracts created id", simCourseId !== undefined, simCreate.body);
+}
 
 // --- Auth lifecycle: register / login / refresh / logout -------------------
 // Tokens issued here behave like a real backend session: rotating refresh

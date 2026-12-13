@@ -564,6 +564,8 @@ export function starterMeta(tables: TableSchema[], now = new Date().toISOString(
       lockoutThreshold: 5,
       lockoutMinutes: 15,
     },
+    scenarios: [],
+    variables: {},
     createdAt: now,
     updatedAt: now,
   };

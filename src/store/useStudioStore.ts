@@ -18,6 +18,7 @@ import type {
   TokenMode,
   AuthSettings,
   AuthSessionState,
+  TestScenario,
   TraceEntry,
   TraceStep,
   RedoEntry,
@@ -119,6 +120,8 @@ interface StudioStore {
   activeActorId: string;
   tokenMode: TokenMode;
   authSettings: AuthSettings;
+  scenarios: TestScenario[];
+  variables: Record<string, string>;
   authSession: AuthSessionState | null;
   setAuthSettings: (patch: Partial<AuthSettings>) => void;
   loginWithPassword: (email: string, password: string) => Promise<string | null>;
@@ -221,6 +224,8 @@ function currentMeta(state: StudioStore): WorkspaceMeta {
     activeActorId: state.activeActorId,
     tokenMode: state.tokenMode,
     authSettings: state.authSettings,
+    scenarios: state.scenarios,
+    variables: state.variables,
     createdAt: state.workspaceCreatedAt,
     updatedAt: nowIso(),
   };
@@ -328,6 +333,26 @@ function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
     parentTable: route.parentTable ?? null,
     parentForeignKey: route.parentForeignKey ?? null,
   }));
+  const scenarios: TestScenario[] = (Array.isArray(meta.scenarios) ? meta.scenarios : [])
+    .filter((scenario): scenario is TestScenario => !!scenario && typeof scenario === "object" && typeof scenario.name === "string")
+    .map((scenario) => ({
+      ...scenario,
+      stopOnFailure: scenario.stopOnFailure ?? true,
+      steps: (scenario.steps ?? []).map((step) => ({
+        ...step,
+        auth: step.auth ?? "actor",
+        tokenVar: step.tokenVar ?? "",
+        body: step.body ?? "",
+        assertions: step.assertions ?? [],
+        extractions: step.extractions ?? [],
+      })),
+    }));
+  const variables: Record<string, string> = {};
+  if (meta.variables && typeof meta.variables === "object") {
+    for (const [key, value] of Object.entries(meta.variables)) {
+      if (typeof value === "string") variables[key] = value;
+    }
+  }
   return {
     version: WORKSPACE_VERSION,
     tables,
@@ -337,6 +362,8 @@ function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
     activeActorId,
     tokenMode: meta.tokenMode === "expired" || meta.tokenMode === "tampered" ? meta.tokenMode : "valid",
     authSettings: resolveAuthSettings(meta.authSettings),
+    scenarios,
+    variables,
     createdAt: meta.createdAt ?? nowIso(),
     updatedAt: meta.updatedAt ?? nowIso(),
   };
@@ -745,6 +772,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   activeActorId: "actor_bypass",
   tokenMode: "valid",
   authSettings: { ...DEFAULT_AUTH_SETTINGS },
+  scenarios: [],
+  variables: {},
   authSession: null,
   activeToken: null,
   tokenError: null,

@@ -128,6 +128,77 @@ export interface AuthSessionState {
   expiresAt: number;
 }
 
+// --- API test scenarios (Phase 2) ------------------------------------------
+
+export type ScenarioAuthMode = "actor" | "none" | "session" | "variable";
+
+export type ScenarioAssertionType = "status" | "field" | "header";
+export type ScenarioAssertionOp = "eq" | "neq" | "exists" | "contains" | "gt" | "lt";
+
+export interface ScenarioAssertion {
+  id: string;
+  type: ScenarioAssertionType;
+  /** Dot-path into the response body (field) or header name (header); unused for status. */
+  path: string;
+  op: ScenarioAssertionOp;
+  expected: string;
+}
+
+export interface ScenarioExtraction {
+  id: string;
+  varName: string;
+  source: "body" | "header";
+  path: string;
+}
+
+export interface ScenarioStep {
+  id: string;
+  name: string;
+  method: HttpMethod;
+  path: string;
+  /** JSON text template; empty means no body. */
+  body: string;
+  auth: ScenarioAuthMode;
+  /** Variable holding the Bearer token when auth === "variable". */
+  tokenVar: string;
+  assertions: ScenarioAssertion[];
+  extractions: ScenarioExtraction[];
+}
+
+export interface TestScenario {
+  id: string;
+  name: string;
+  stopOnFailure: boolean;
+  steps: ScenarioStep[];
+}
+
+export interface AssertionResult {
+  assertionId: string;
+  passed: boolean;
+  message: string;
+  actual: string;
+}
+
+export interface StepRunResult {
+  stepId: string;
+  name: string;
+  status: number | null;
+  /** null means skipped (never sent). */
+  passed: boolean | null;
+  error?: string;
+  assertions: AssertionResult[];
+}
+
+export interface ScenarioRunResult {
+  scenarioId: string;
+  startedAt: string;
+  finishedAt: string;
+  passedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  steps: StepRunResult[];
+}
+
 export interface WorkspaceMeta {
   version: number;
   tables: TableSchema[];
@@ -137,6 +208,8 @@ export interface WorkspaceMeta {
   activeActorId: string;
   tokenMode: TokenMode;
   authSettings: AuthSettings;
+  scenarios: TestScenario[];
+  variables: Record<string, string>;
   createdAt: string;
   updatedAt: string;
 }
