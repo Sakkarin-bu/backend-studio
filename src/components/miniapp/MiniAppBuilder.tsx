@@ -4,11 +4,14 @@ import * as React from "react";
 import {
   ChevronLeft,
   Copy,
+  LogIn,
   Maximize2,
   Monitor,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Smartphone,
+  Table2,
   Trash2,
 } from "@/components/ui/icons";
 import type { MiniAppProject } from "@/types/studio";
@@ -380,7 +383,7 @@ export function MiniAppBuilder() {
           <span className="hidden sm:inline">{t.deleteApp}</span>
         </Button>
         {project ? (
-          <span className="ml-auto hidden font-mono text-[9px] text-muted-foreground md:inline">
+          <span className="ml-auto truncate font-mono text-[9px] text-muted-foreground">
             {fill(t.savedAt, { time: new Date(project.updatedAt).toLocaleTimeString() })}
           </span>
         ) : null}
@@ -425,7 +428,12 @@ export function MiniAppBuilder() {
                       : "border-transparent hover:bg-accent",
                   )}
                 >
-                  <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">{candidate.name}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[11px] font-medium text-foreground">{candidate.name}</span>
+                    <span className="hidden font-mono text-[8.5px] text-muted-foreground lg:block">
+                      {new Date(candidate.updatedAt).toLocaleTimeString()}
+                    </span>
+                  </span>
                 </button>
               ))
             )}
@@ -452,56 +460,33 @@ export function MiniAppBuilder() {
                   HTML + JS
                 </Badge>
               </div>
-              <div className="flex flex-wrap gap-1 border-b border-border px-2 py-1.5">
-                <Button size="sm" variant="soft" className="h-7 px-2 text-[10px]" onClick={() => insertSnippet(MINIAPP_SNIPPET_LOGIN)}>
-                  + {t.insertLogin}
+              <div className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1.5">
+                <Button size="sm" variant="soft" className="h-7 gap-1 px-2 text-[10px]" onClick={() => insertSnippet(MINIAPP_SNIPPET_LOGIN)}>
+                  <LogIn className="size-3.5" />
+                  {t.insertLogin}
                 </Button>
-                <Button size="sm" variant="soft" className="h-7 px-2 text-[10px]" onClick={() => insertSnippet(MINIAPP_SNIPPET_REGISTER)}>
-                  + {t.insertRegister}
+                <Button size="sm" variant="soft" className="h-7 gap-1 px-2 text-[10px]" onClick={() => insertSnippet(MINIAPP_SNIPPET_REGISTER)}>
+                  <Plus className="size-3.5" />
+                  {t.insertRegister}
                 </Button>
-                <Button size="sm" variant="soft" className="h-7 px-2 text-[10px]" onClick={() => insertSnippet(MINIAPP_SNIPPET_CRUD)}>
-                  + {t.insertCrud}
+                <Button size="sm" variant="soft" className="h-7 gap-1 px-2 text-[10px]" onClick={() => insertSnippet(MINIAPP_SNIPPET_CRUD)}>
+                  <Table2 className="size-3.5" />
+                  {t.insertCrud}
                 </Button>
-                <Button size="sm" variant="soft" className="h-7 px-2 text-[10px]" onClick={() => insertSnippet(MINIAPP_SNIPPET_ROLE)}>
-                  + {t.insertRole}
+                <Button size="sm" variant="soft" className="h-7 gap-1 px-2 text-[10px]" onClick={() => insertSnippet(MINIAPP_SNIPPET_ROLE)}>
+                  <ShieldCheck className="size-3.5" />
+                  {t.insertRole}
                 </Button>
-                <span className="ml-auto flex items-center gap-1">
-                  <Button variant="ghost" size="icon-sm" className="size-7" aria-label={t.refreshPreview} onClick={() => setRefreshTick((tick) => tick + 1)}>
-                    <RefreshCw className="size-3.5" />
-                  </Button>
-                  <span className="hidden items-center gap-0.5 rounded-md border border-border bg-surface-sunken p-0.5 sm:flex">
-                    <Button
-                      size="sm"
-                      variant={viewport === "desktop" ? "default" : "ghost"}
-                      className="h-6 w-7 px-0"
-                      aria-label={t.desktopView}
-                      onClick={() => setViewport("desktop")}
-                    >
-                      <Monitor className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant={viewport === "mobile" ? "default" : "ghost"}
-                      className="h-6 w-7 px-0"
-                      aria-label={t.mobileView}
-                      onClick={() => setViewport("mobile")}
-                    >
-                      <Smartphone className="size-3.5" />
-                    </Button>
-                  </span>
-                  <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-[10px]" onClick={() => setFullPreview(true)}>
-                    <Maximize2 className="size-3.5" />
-                    <span className="hidden sm:inline">{t.fullPreview}</span>
-                  </Button>
-                </span>
               </div>
-              <div className="min-h-0 flex-1 overflow-auto p-2">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2">
                 <CodeEditor
                   value={project.html}
                   onChange={(value) => update({ html: value })}
-                  language="text"
-                  height="auto"
-                  minHeight="320px"
+                  language="html"
+                  height="100%"
+                  minHeight="0px"
+                  wrap
+                  className="min-h-0 flex-1"
                   ariaLabel={t.editCode}
                 />
               </div>

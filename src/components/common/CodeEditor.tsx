@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { useTheme } from "next-themes";
 import { sql } from "@codemirror/lang-sql";
 import { json } from "@codemirror/lang-json";
+import { html } from "@codemirror/lang-html";
 import type { Extension } from "@codemirror/state";
 import { cn } from "@/lib/utils";
 
@@ -17,7 +18,7 @@ const CodeMirror = dynamic(() => import("@uiw/react-codemirror"), {
   ),
 });
 
-export type CodeLanguage = "sql" | "json" | "text";
+export type CodeLanguage = "sql" | "json" | "html" | "text";
 
 export interface CodeEditorProps {
   value: string;
@@ -51,6 +52,7 @@ export function CodeEditor({
     const base: Extension[] = [];
     if (language === "sql") base.push(sql());
     if (language === "json") base.push(json());
+    if (language === "html") base.push(html());
     return base;
   }, [language]);
 
