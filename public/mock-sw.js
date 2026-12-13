@@ -46,11 +46,11 @@ async function proxy(request, url) {
       const message = event.data;
       if (!message || message.type !== "response" || message.id !== id) return;
       clearTimeout(timer);
-      channel.close();
       resolve({ response: message.payload });
     };
     channel.postMessage({ type: "request", id, payload });
   });
+  channel.close();
 
   if (outcome.__timeout) {
     return new Response(

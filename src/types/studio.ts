@@ -181,12 +181,24 @@ export interface WorkspaceSnapshotData {
   meta: WorkspaceMeta;
 }
 
+/**
+ * An undo step stores only the state *before* the mutation. The state to
+ * redo to is captured from the live workspace at undo time, which halves the
+ * bytes kept on the stacks (and persisted to IndexedDB).
+ */
 export interface UndoEntry {
   id: string;
   label: string;
   at: string;
   before: WorkspaceSnapshotData;
-  after: WorkspaceSnapshotData;
+}
+
+/** A redo step is a snapshot captured when the matching undo ran. */
+export interface RedoEntry {
+  id: string;
+  label: string;
+  at: string;
+  snapshot: WorkspaceSnapshotData;
 }
 
 export interface BackupMeta {

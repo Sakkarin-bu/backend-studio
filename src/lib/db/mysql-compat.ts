@@ -4,14 +4,29 @@
  * from MySQL tutorials: AUTO_INCREMENT, integer display widths, VARCHAR(n),
  * ENUM columns, inline KEY/INDEX lines, ENGINE=/CHARSET table options,
  * `UNSIGNED`/`ZEROFILL`, ON UPDATE timestamps, column COMMENTs, `#` line
- * comments, and SERIAL. String literals containing these words could be
- * rewritten too — acceptable for a console convenience shim.
+ * comments, and SERIAL.
+ *
+ * Only DDL statements are rewritten. The same words inside DML string
+ * literals are data, not syntax: rewriting them used to silently corrupt
+ * pasted INSERT/UPDATE rows ("VARCHAR(50) rules" → "TEXT rules").
  */
 export function translateMysqlToSqlite(sql: string): string {
-  let out = sql;
+  // `# comment` lines are MySQL-only and safe to drop anywhere outside a
+  // string; they are stripped per line, so a literal that starts a line with
+  // `#` is the only lossy case (accept it, as before).
+  const withoutHashComments = sql.replace(/^\s*#.*$/gm, "");
+  const statements = splitSqlStatements(withoutHashComments);
+  if (statements.length === 0) return withoutHashComments;
+  return statements
+    .map((statement) => {
+      const keyword = firstKeyword(statement);
+      return keyword === "CREATE" || keyword === "ALTER" ? translateDdl(statement) : statement;
+    })
+    .join(";\n");
+}
 
-  // `# comment` lines are MySQL-only.
-  out = out.replace(/^\s*#.*$/gm, "");
+function translateDdl(sql: string): string {
+  let out = sql;
 
   // Integer modifiers SQLite does not know.
   out = out.replace(/\bUNSIGNED\b/gi, "");

@@ -30,6 +30,7 @@ export interface CodeEditorProps {
   className?: string;
   wrap?: boolean;
   ariaLabel?: string;
+  onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void;
 }
 
 export function CodeEditor({
@@ -43,6 +44,7 @@ export function CodeEditor({
   className,
   wrap = false,
   ariaLabel,
+  onKeyDown,
 }: CodeEditorProps) {
   const { resolvedTheme } = useTheme();
   const extensions = React.useMemo<Extension[]>(() => {
@@ -59,6 +61,7 @@ export function CodeEditor({
         className,
       )}
       data-code-editor
+      onKeyDown={onKeyDown}
     >
       <CodeMirror
         value={value}

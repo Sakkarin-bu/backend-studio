@@ -12,7 +12,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "@/components/ui/icons";
-import { useStudioStore } from "@/store/useStudioStore";
+import { useStudioStore, type IdorVerdict } from "@/store/useStudioStore";
 import { Panel, PanelHeader } from "@/components/common/Panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,32 @@ import {
 import { cn } from "@/lib/utils";
 import { UI_TEXT } from "@/lib/i18n";
 
+function verdictOf(result: { verdict?: IdorVerdict; safe: boolean }): IdorVerdict {
+  if (result.verdict) return result.verdict;
+  return result.safe ? "safe" : "unsafe";
+}
+
+const VERDICT_UI: Record<
+  IdorVerdict,
+  { badge: "success" | "danger" | "warning"; border: string; icon: React.ReactNode }
+> = {
+  safe: {
+    badge: "success",
+    border: "border-success/35 bg-success-soft/45 hover:bg-success-soft/65",
+    icon: <ShieldCheck className="size-3 text-success" />,
+  },
+  unsafe: {
+    badge: "danger",
+    border: "border-danger/35 bg-danger-soft/45 hover:bg-danger-soft/65",
+    icon: <ShieldAlert className="size-3 text-danger" />,
+  },
+  inconclusive: {
+    badge: "warning",
+    border: "border-warning/35 bg-warning-soft/45 hover:bg-warning-soft/65",
+    icon: <AlertTriangle className="size-3 text-warning" />,
+  },
+};
+
 export function IdorCard({ compact = false }: { compact?: boolean }) {
   const language = useStudioStore((state) => state.language);
   const t = UI_TEXT[language].idor;
@@ -39,6 +65,17 @@ export function IdorCard({ compact = false }: { compact?: boolean }) {
   const victim = lastIdorResult
     ? actors.find((actor) => String(actor.userId) === String(lastIdorResult.ownerId)) ?? null
     : null;
+  const verdict = lastIdorResult ? verdictOf(lastIdorResult) : null;
+  const ui = verdict ? VERDICT_UI[verdict] : VERDICT_UI.safe;
+  const verdictLabel =
+    verdict === "safe" ? t.blockedOk : verdict === "unsafe" ? t.vulnerable : verdict === "inconclusive" ? t.inconclusive : "";
+  const title =
+    verdict === "safe" ? t.safeTitle : verdict === "unsafe" ? t.unsafeTitle : t.inconclusiveTitle;
+  const description =
+    verdict === "safe" ? t.safeDesc : verdict === "unsafe" ? t.unsafeDesc : t.inconclusiveDesc;
+  const chainLast =
+    verdict === "safe" ? t.chainSafe : verdict === "unsafe" ? t.chainUnsafe : t.chainInconclusive;
+  const tableName = lastIdorResult?.table ?? "courses";
 
   async function run() {
     setRunning(true);
@@ -60,7 +97,7 @@ export function IdorCard({ compact = false }: { compact?: boolean }) {
           description={t.desc}
           actions={
             <Badge variant="outline" className="font-mono">
-              PATCH /courses/:id
+              PATCH /{tableName}/:id
             </Badge>
           }
         />
@@ -68,9 +105,9 @@ export function IdorCard({ compact = false }: { compact?: boolean }) {
           <p className="text-[9.5px] leading-relaxed text-muted-foreground">{t.intro}</p>
 
           <div className="rounded border border-border bg-surface-sunken px-2 py-1.5 font-mono text-[9px] leading-relaxed text-muted-foreground">
-            <span className="text-warning">PATCH</span> /mock-api/courses/&lt;someone-elses-id&gt;
+            <span className="text-warning">PATCH</span> /mock-api/{tableName}/&lt;someone-elses-id&gt;
             <br />
-            <span className="text-muted-foreground">body:</span> {"{ title: \"IDOR probe …\" }"}
+            <span className="text-muted-foreground">body:</span> {'{ title: "IDOR probe …" }'}
           </div>
 
           <Button
@@ -90,22 +127,14 @@ export function IdorCard({ compact = false }: { compact?: boolean }) {
               onClick={() => setOpen(true)}
               className={cn(
                 "focus-ring w-full rounded-md border px-2 py-1.5 text-left transition-colors",
-                lastIdorResult.safe
-                  ? "border-success/35 bg-success-soft/45 hover:bg-success-soft/65"
-                  : "border-danger/35 bg-danger-soft/45 hover:bg-danger-soft/65",
+                ui.border,
               )}
             >
               <span className="flex items-center gap-1.5">
-                {lastIdorResult.safe ? (
-                  <ShieldCheck className="size-3 text-success" />
-                ) : (
-                  <ShieldAlert className="size-3 text-danger" />
-                )}
-                <span className="text-[10px] font-semibold text-foreground">
-                  {lastIdorResult.safe ? t.blockedOk : t.vulnerable}
-                </span>
+                {ui.icon}
+                <span className="text-[10px] font-semibold text-foreground">{verdictLabel}</span>
                 <Badge
-                  variant={lastIdorResult.safe ? "success" : "danger"}
+                  variant={ui.badge}
                   className="ml-auto px-1.5 py-0 font-mono text-[8.5px]"
                 >
                   {lastIdorResult.status}
@@ -129,14 +158,16 @@ export function IdorCard({ compact = false }: { compact?: boolean }) {
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              {lastIdorResult?.safe ? (
+              {verdict === "safe" ? (
                 <ShieldCheck className="size-4 text-success" />
-              ) : (
+              ) : verdict === "unsafe" ? (
                 <ShieldAlert className="size-4 text-danger" />
+              ) : (
+                <AlertTriangle className="size-4 text-warning" />
               )}
-              {lastIdorResult?.safe ? t.safeTitle : t.unsafeTitle}
+              {title}
             </DialogTitle>
-            <DialogDescription>{lastIdorResult?.safe ? t.safeDesc : t.unsafeDesc}</DialogDescription>
+            <DialogDescription>{description}</DialogDescription>
           </DialogHeader>
 
           {lastIdorResult ? (
@@ -144,9 +175,11 @@ export function IdorCard({ compact = false }: { compact?: boolean }) {
               <div
                 className={cn(
                   "rounded-md border px-3 py-2",
-                  lastIdorResult.safe
+                  verdict === "safe"
                     ? "border-success/35 bg-success-soft/40"
-                    : "border-danger/35 bg-danger-soft/40",
+                    : verdict === "unsafe"
+                      ? "border-danger/35 bg-danger-soft/40"
+                      : "border-warning/35 bg-warning-soft/40",
                 )}
               >
                 <p className="text-[11px] font-medium text-foreground">{lastIdorResult.message}</p>
@@ -175,17 +208,19 @@ export function IdorCard({ compact = false }: { compact?: boolean }) {
                 <p className="text-[9px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
                   {t.chainTitle}
                 </p>
-                {[
-                  t.chain1,
-                  t.chain2,
-                  t.chain3,
-                  lastIdorResult.safe ? t.chainSafe : t.chainUnsafe,
-                ].map((line, index) => (
+                {[t.chain1, t.chain2, t.chain3, chainLast].map((line, index) => (
                   <p key={line} className="flex items-start gap-1.5 text-[9.5px] leading-relaxed">
                     <span className="mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full bg-card font-mono text-[7.5px] text-muted-foreground">
                       {index + 1}
                     </span>
-                    <span className={cn(index === 3 && !lastIdorResult.safe && "text-danger")}>{line}</span>
+                    <span
+                      className={cn(
+                        index === 3 && verdict === "unsafe" && "text-danger",
+                        index === 3 && verdict === "inconclusive" && "text-warning",
+                      )}
+                    >
+                      {line}
+                    </span>
                   </p>
                 ))}
               </div>

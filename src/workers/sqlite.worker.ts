@@ -108,6 +108,10 @@ function importBytes(bytes: Uint8Array): void {
     }
   }
   enforcePragmas();
+  // sqlite3_deserialize happily accepts arbitrary bytes; force a read so a
+  // corrupt/truncated export fails here (SQLITE_NOTADB) instead of on the
+  // first user query with a fresh-looking empty database.
+  requireDb().exec("SELECT count(*) FROM sqlite_master;");
 }
 
 function exportBytes(): Uint8Array {

@@ -89,6 +89,15 @@ export function routeSpecificity(pattern: string): number {
     .reduce((score, segment) => score + (segment.startsWith(":") ? 1 : 10), 0);
 }
 
+/** decodeURIComponent that tolerates malformed percent-encoding. */
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export function matchRoute(
   routes: ApiRoute[],
   method: string,
@@ -104,7 +113,10 @@ export function matchRoute(
     if (!result) continue;
     const params: Record<string, string> = {};
     keys.forEach((key, index) => {
-      params[key] = decodeURIComponent(result[index + 1] ?? "");
+      // A malformed escape such as `%E0%A4%A` makes decodeURIComponent throw;
+      // matchRoute runs outside the executor's try block, so that used to
+      // surface as an opaque 500. Keep the raw segment instead.
+      params[key] = safeDecode(result[index + 1] ?? "");
     });
     pathRoutes.push({ route, params });
   }
@@ -598,8 +610,21 @@ export async function executeMockRequest(
           const column = table.columns.find((candidate) => candidate.name === columnName);
           if (!column) continue;
           if (column.type === "INTEGER" || column.type === "REAL" || column.type === "BOOLEAN") {
+            const trimmed = value.trim();
+            const numeric =
+              trimmed === "true" ? 1 : trimmed === "false" ? 0 : trimmed === "" ? Number.NaN : Number(trimmed);
+            if (!Number.isFinite(numeric)) {
+              return fail(
+                400,
+                "invalid_filter",
+                `Filter "${columnName}" expects a number, received "${value}".`,
+                { filter: columnName, value },
+                {},
+                actor,
+              );
+            }
             where.push(`${quoteIdent(columnName)} = ?`);
-            bind.push(value === "true" ? 1 : value === "false" ? 0 : Number(value));
+            bind.push(numeric);
           } else {
             where.push(`LOWER(CAST(${quoteIdent(columnName)} AS TEXT)) LIKE LOWER(?)`);
             bind.push(`%${value}%`);
@@ -871,6 +896,15 @@ export async function executeMockRequest(
       step("validation", `Validated ${prepared.provided.length} field(s)`, "ok", prepared.provided.join(", "));
 
       delete prepared.values[pk.name];
+      // OWN_ONLY must not be able to move a row to another owner (or null the
+      // owner out). The ownership check above runs on the pre-update row, so an
+      // unfiltered patch of the owner column would otherwise transfer the row.
+      if (effect === "OWN_ONLY" && table.ownerColumn) {
+        delete prepared.values[table.ownerColumn];
+        if (prepared.provided.includes(table.ownerColumn)) {
+          step("rbac", `Owner column ${table.ownerColumn} is not client-writable on OWN_ONLY`, "ok");
+        }
+      }
       const columns = Object.keys(prepared.values).filter((column) => column !== pk.name);
       if (columns.length === 0) {
         return fail(422, "empty_update", "No updatable fields were supplied.", undefined, {}, actor);

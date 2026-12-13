@@ -49,7 +49,8 @@ function applyTransform(value: unknown, column: ColumnSchema, mode: MutationMode
     return new Date().toISOString();
   }
   if (transform === "uuid") {
-    if (mode === "create") return crypto.randomUUID();
+    // Keep a client-supplied id (seed scripts, idempotent retries); only fill
+    // in when the field is absent or blank.
     if (value === undefined || value === null || value === "") return crypto.randomUUID();
     return value;
   }
@@ -254,7 +255,13 @@ export async function prepareRecord(
       continue;
     }
 
-    if (column.hash !== "none" && value !== null && value !== undefined && value !== "") {
+    const echoedStoredHash =
+      existing !== undefined &&
+      existing[column.name] !== undefined &&
+      existing[column.name] !== null &&
+      String(existing[column.name]) === String(value);
+
+    if (column.hash !== "none" && !echoedStoredHash && value !== null && value !== undefined && value !== "") {
       try {
         value = await hashValue(column.hash, String(value));
         hashed.push(column.name);
@@ -271,18 +278,5 @@ export async function prepareRecord(
     issues.push(issue("body", "empty", "PATCH requires at least one field from the resource schema"));
   }
 
-  if (existing) {
-    for (const value of Object.values(values)) {
-      if (value === undefined) issues.push(issue("body", "undefined", "Undefined values are not supported"));
-    }
-  }
-
   return { values, issues, transformed, hashed, provided };
-}
-
-export function defaultOwnerColumn(tableName: string): string | null {
-  if (tableName === "users") return "id";
-  if (tableName === "courses") return "owner_id";
-  if (tableName === "orders") return "buyer_id";
-  return null;
 }

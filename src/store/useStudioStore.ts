@@ -18,6 +18,7 @@ import type {
   TokenMode,
   TraceEntry,
   TraceStep,
+  RedoEntry,
   UndoEntry,
   WorkspaceMeta,
   WorkspaceSnapshotData,
@@ -83,9 +84,12 @@ import { fill, LANGUAGE_STORAGE_KEY, UI_TEXT, type Lang } from "@/lib/i18n";
 
 const WORKSPACE_VERSION = 1;
 
+export type IdorVerdict = "safe" | "unsafe" | "inconclusive";
+
 export interface IdorProbeResult {
   status: number;
   safe: boolean;
+  verdict: IdorVerdict;
   table: string;
   recordId: unknown;
   ownerId: unknown;
@@ -163,13 +167,15 @@ interface StudioStore {
   refreshRowCounts: () => Promise<void>;
   seedRows: (tableName: string, count?: number) => Promise<string | null>;
   insertRow: (tableName: string, values: Record<string, unknown>) => Promise<string | null>;
+  updateRow: (tableName: string, pkValue: unknown, values: Record<string, unknown>) => Promise<string | null>;
   clearAllData: () => Promise<string | null>;
   clearEverything: () => Promise<string | null>;
   undoStack: UndoEntry[];
-  redoStack: UndoEntry[];
+  redoStack: RedoEntry[];
   backups: BackupMeta[];
   undo: () => Promise<void>;
   redo: () => Promise<void>;
+  flushPersistence: () => Promise<void>;
   refreshBackups: () => Promise<void>;
   backupNow: () => Promise<void>;
   restoreBackup: (id: string) => Promise<void>;
@@ -408,7 +414,9 @@ async function pushUndo(label: string, before: WorkspaceSnapshotData): Promise<v
   try {
     const after = await captureWorkspace();
     if (sameWorkspace(before, after)) return;
-    const entry: UndoEntry = { id: makeId("undo"), label, at: nowIso(), before, after };
+    // Only the pre-mutation state is stored; the redo state is captured live
+    // when undo runs. That halves the bytes on the undo stack.
+    const entry: UndoEntry = { id: makeId("undo"), label, at: nowIso(), before };
     useStudioStore.setState((state) => ({
       undoStack: [...state.undoStack, entry].slice(-UNDO_LIMIT),
       redoStack: [],
@@ -422,21 +430,38 @@ async function pushUndo(label: string, before: WorkspaceSnapshotData): Promise<v
 /** Undo/redo stacks persist in IndexedDB so they survive a page refresh. */
 function persistHistory(): void {
   const state = useStudioStore.getState();
-  void saveHistory(state.undoStack, state.redoStack).catch(() => {
-    // Quota or unavailable storage: history simply stays session-only.
+  void saveHistory(state.undoStack, state.redoStack).catch((error) => {
+    // Quota or unavailable storage: history stays session-only, but say so
+    // instead of silently promising a persisted Undo.
+    useStudioStore.setState({
+      lastSaveError: `Undo history not persisted: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    });
   });
+}
+
+function validSnapshot(candidate: unknown): candidate is WorkspaceSnapshotData {
+  return (
+    !!candidate &&
+    typeof candidate === "object" &&
+    "bytes" in candidate &&
+    "meta" in candidate &&
+    Array.isArray((candidate as WorkspaceSnapshotData).meta?.tables)
+  );
 }
 
 function validUndoEntry(candidate: unknown): candidate is UndoEntry {
   if (!candidate || typeof candidate !== "object") return false;
-  const entry = candidate as UndoEntry;
-  const okSnap = (snap: unknown): boolean =>
-    !!snap &&
-    typeof snap === "object" &&
-    "bytes" in snap &&
-    "meta" in snap &&
-    Array.isArray((snap as WorkspaceSnapshotData).meta?.tables);
-  return okSnap(entry.before) && okSnap(entry.after);
+  return validSnapshot((candidate as UndoEntry).before);
+}
+
+function validRedoEntry(candidate: unknown): candidate is RedoEntry {
+  if (!candidate || typeof candidate !== "object") return false;
+  const entry = candidate as RedoEntry & { after?: WorkspaceSnapshotData };
+  // Accept the legacy shape (redo entries used to carry `after`) so history
+  // saved by an older build still redoes after the upgrade.
+  return validSnapshot(entry.snapshot) || validSnapshot(entry.after);
 }
 
 function normalizeLoadedBytes(bytes: unknown): Uint8Array {
@@ -706,9 +731,22 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       try {
         const savedMeta = await loadWorkspaceMeta();
         const savedBytes = await loadDatabaseBytes();
-        const useSaved = Boolean(savedMeta && savedBytes && savedBytes.byteLength > 0);
+        const hadSavedWorkspace = Boolean(savedMeta && savedBytes && savedBytes.byteLength > 0);
+        let useSaved = hadSavedWorkspace;
 
-        await sqlite.init(useSaved && savedBytes ? savedBytes : undefined);
+        if (hadSavedWorkspace && savedBytes) {
+          try {
+            await sqlite.init(savedBytes);
+          } catch {
+            // A corrupt or truncated blob (tab killed mid-write) must not brick
+            // boot: drop it, seed a clean starter workspace, and overwrite the
+            // bad bytes below. The upsert path saves fresh bytes after seeding.
+            useSaved = false;
+            await sqlite.reset();
+          }
+        } else {
+          await sqlite.init();
+        }
 
         let meta: WorkspaceMeta;
         let migratedShowcase = false;
@@ -813,15 +851,27 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         await get().refreshBackups();
         try {
           const hist = await loadHistory();
-          const fix = (list: UndoEntry[]) =>
+          const fixUndo = (list: UndoEntry[]) =>
             list
               .filter(validUndoEntry)
               .map((entry) => ({
                 ...entry,
                 before: { ...entry.before, bytes: normalizeLoadedBytes(entry.before.bytes) },
-                after: { ...entry.after, bytes: normalizeLoadedBytes(entry.after.bytes) },
               }));
-          set({ undoStack: fix(hist.undo).slice(-UNDO_LIMIT), redoStack: fix(hist.redo) });
+          const fixRedo = (list: RedoEntry[]) =>
+            list.filter(validRedoEntry).map((entry) => {
+              const snap =
+                entry.snapshot ??
+                (entry as unknown as { after: WorkspaceSnapshotData }).after;
+              return {
+                ...entry,
+                snapshot: { ...snap, bytes: normalizeLoadedBytes(snap.bytes) },
+              };
+            });
+          set({
+            undoStack: fixUndo(hist.undo).slice(-UNDO_LIMIT),
+            redoStack: fixRedo(hist.redo),
+          });
         } catch {
           // No readable history yet — start with empty stacks.
         }
@@ -1120,7 +1170,18 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         if (ddlChanged) {
           const source = renamed ? { ...original, name: draft.name } : original;
           const plan = buildRebuildPlan(source, draft);
-          await sqlite.migrate(plan.statements);
+          try {
+            await sqlite.migrate(plan.statements);
+          } catch (error) {
+            // The rename already committed on its own (SQLite needs it before
+            // the rebuild so child FKs follow). If the rebuild rolls back, undo
+            // the rename too or the DB would keep the new name while state
+            // still holds the old schema.
+            if (renamed) {
+              await sqlite.exec(buildRenameTable(draft.name, original.name)).catch(() => undefined);
+            }
+            throw error;
+          }
         }
 
         nextTables = state.tables.map((table) => {
@@ -1274,6 +1335,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
     const undoBefore = await captureWorkspace().catch(() => null);
     try {
+      // Build every row first (validation + parent lookups), then insert the
+      // batch in one transaction. A mid-loop failure used to leave the already
+      // inserted rows behind with no undo entry.
+      const statements: { sql: string; bind: unknown[] }[] = [];
       for (let index = 0; index < count; index += 1) {
         const base = samplePayload(table, "create");
         for (const column of table.columns) {
@@ -1324,8 +1389,20 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
               .map(quoteIdent)
               .join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`
           : `INSERT INTO ${quoteIdent(table.name)} DEFAULT VALUES`;
-        await sqlite.exec(sql, columns.map((column) => prepared.values[column]));
+        statements.push({ sql, bind: columns.map((column) => prepared.values[column]) });
       }
+
+      await sqlite.execScript("BEGIN;");
+      try {
+        for (const statement of statements) {
+          await sqlite.exec(statement.sql, statement.bind);
+        }
+        await sqlite.execScript("COMMIT;");
+      } catch (error) {
+        await sqlite.execScript("ROLLBACK;").catch(() => undefined);
+        throw error;
+      }
+
       await get().refreshRowCounts();
       set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
       scheduleDbSave();
@@ -1367,6 +1444,52 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       pushTrace(traceForSql(sql, "ok", `Inserted row into ${table.name}`));
       toast(toastText().rowAdded, { description: fill(toastText().rowAddedDesc, { table: table.name }), variant: "success" });
       if (undoBefore) await pushUndo(toastText().rowAdded, undoBefore);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  },
+
+  updateRow: async (tableName, pkValue, values) => {
+    const state = get();
+    const table = state.tables.find((candidate) => candidate.name === tableName);
+    if (!table) return "Table not found.";
+    const pk = primaryKeyOf(table);
+    if (!pk) return "A primary key is required.";
+    const undoBefore = await captureWorkspace().catch(() => null);
+    try {
+      // Same validation/transform/hash pipeline as a PATCH from the API, but
+      // driven by the manual edit form. Values equal to the stored row are not
+      // re-hashed (see prepareRecord), so untouched hash columns stay intact.
+      const lookup = await sqlite.exec(
+        `SELECT * FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(pk.name)} = ? LIMIT 1`,
+        [pkValue],
+      );
+      const existing = lookup.rows[0];
+      if (!existing) return `${table.name} ${String(pkValue)} was not found.`;
+
+      const payload: Record<string, unknown> = { ...values };
+      delete payload[pk.name];
+      const prepared = await prepareRecord(table, payload, "patch", existing);
+      if (prepared.issues.length > 0) {
+        return prepared.issues[0]?.message ?? "Row failed validation.";
+      }
+      const columns = Object.keys(prepared.values).filter((column) => column !== pk.name);
+      if (columns.length === 0) return "No changes to save.";
+
+      const sql = `UPDATE ${quoteIdent(table.name)} SET ${columns
+        .map((column) => `${quoteIdent(column)} = ?`)
+        .join(", ")} WHERE ${quoteIdent(pk.name)} = ?`;
+      await sqlite.exec(sql, [...columns.map((column) => prepared.values[column]), existing[pk.name]]);
+      await get().refreshRowCounts();
+      set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
+      scheduleDbSave();
+      pushTrace(traceForSql(sql, "ok", `Updated a row in ${table.name}`));
+      toast(toastText().rowUpdated, {
+        description: fill(toastText().rowUpdatedDesc, { table: table.name }),
+        variant: "success",
+      });
+      if (undoBefore) await pushUndo(toastText().rowUpdated, undoBefore);
       return null;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
@@ -1489,7 +1612,15 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   runSql: async (sql) => {
     const trimmed = sql.trim();
     if (!trimmed) return { error: "SQL is empty." };
-    if (/pragma\s+foreign_keys\s*=\s*(off|0|false)/i.test(trimmed)) {
+    // Normalize comments, quoting and schema prefixes before the check so the
+    // common bypass spellings (`PRAGMA "foreign_keys" = OFF`, `main.`, inline
+    // comments) are rejected too.
+    const pragmaProbe = trimmed
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/--[^\n]*/g, " ")
+      .replace(/[`"']/g, "")
+      .replace(/\bmain\./gi, "");
+    if (/\bpragma\s+foreign_keys\s*=\s*(off|0|false)/i.test(pragmaProbe)) {
       await sqlite.exec("PRAGMA foreign_keys = ON;");
       return { error: "Backend Studio keeps PRAGMA foreign_keys = ON. The request was reverted." };
     }
@@ -1507,13 +1638,20 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       if (statements.length <= 1) {
         result = await sqlite.exec(translated);
       } else {
-        const scriptResult = await sqlite.execScript(translated);
-        const last = statements[statements.length - 1];
-        const lastKeyword = firstKeyword(last);
-        result =
-          lastKeyword === "SELECT" || lastKeyword === "WITH" || lastKeyword === "PRAGMA"
-            ? await sqlite.exec(last)
-            : scriptResult;
+        try {
+          const scriptResult = await sqlite.execScript(translated);
+          const last = statements[statements.length - 1];
+          const lastKeyword = firstKeyword(last);
+          result =
+            lastKeyword === "SELECT" || lastKeyword === "WITH" || lastKeyword === "PRAGMA"
+              ? await sqlite.exec(last)
+              : scriptResult;
+        } finally {
+          // The regex pre-check above cannot see every spelling (`PRAGMA
+          // main.foreign_keys`, quoted identifiers, comments), so always
+          // restore enforcement after a multi-statement script.
+          await sqlite.exec("PRAGMA foreign_keys = ON;").catch(() => undefined);
+        }
       }
       const WRITE_KEYWORDS = new Set(["INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "REPLACE", "VACUUM"]);
       const isWrite = statements.some((statement) => WRITE_KEYWORDS.has(firstKeyword(statement)));
@@ -1580,25 +1718,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const undoBefore = await captureWorkspace().catch(() => null);
     invalidatePersistence();
     try {
-      await sqlite.importDb(snapshot.bytes);
-      const meta = normalizeMeta(snapshot.workspace);
-      set({
-        tables: meta.tables,
-        routes: meta.routes,
-        policies: meta.policies,
-        actors: meta.actors,
-        activeActorId: meta.activeActorId,
-        tokenMode: meta.tokenMode,
-        workspaceCreatedAt: meta.createdAt,
-        dbSize: snapshot.bytes.byteLength,
-        dbRevision: get().dbRevision + 1,
-        dataRevision: get().dataRevision + 1,
-        lastSavedAt: nowIso(),
-      });
-      await get().generateToken();
-      await get().refreshRowCounts();
-      await saveWorkspaceMeta(currentMeta(get()));
-      await saveDatabaseBytes(snapshot.bytes);
+      // Same code path as undo/redo/backup restore: it prunes selections and
+      // drafts and clears stale responses, which the old inline copy forgot.
+      await restoreWorkspaceData({ bytes: snapshot.bytes, meta: snapshot.workspace });
       toast(toastText().snapshotRestored, {
         description: `${snapshot.name} · database + workspace metadata.`,
         variant: "success",
@@ -1676,14 +1798,45 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     }
   },
 
+  flushPersistence: async () => {
+    // Called when the tab is hidden or about to unload: pending debounces may
+    // never fire, so write metadata + the DB blob right now.
+    if (!get().initialized) return;
+    if (metaSaveTimer) {
+      window.clearTimeout(metaSaveTimer);
+      metaSaveTimer = null;
+    }
+    if (dbSaveTimer) {
+      window.clearTimeout(dbSaveTimer);
+      dbSaveTimer = null;
+    }
+    try {
+      await saveWorkspaceMeta(currentMeta(get()));
+      await dbSaveChain.catch(() => undefined);
+      const bytes = await sqlite.exportDb();
+      await saveDatabaseBytes(bytes);
+      set({ dbSize: bytes.byteLength, lastSavedAt: nowIso(), lastSaveError: null });
+    } catch (error) {
+      set({ lastSaveError: error instanceof Error ? error.message : String(error) });
+    }
+  },
+
   undo: async () => {
     const entry = get().undoStack[get().undoStack.length - 1];
     if (!entry) return;
     try {
+      // Capture the live state first so Redo can come back to it.
+      const current = await captureWorkspace();
       await restoreWorkspaceData(entry.before);
+      const redo: RedoEntry = {
+        id: entry.id,
+        label: entry.label,
+        at: nowIso(),
+        snapshot: current,
+      };
       set((state) => ({
         undoStack: state.undoStack.slice(0, -1),
-        redoStack: [...state.redoStack, entry],
+        redoStack: [...state.redoStack, redo],
       }));
       persistHistory();
       toast(toastText().undoDone, { description: entry.label, variant: "success" });
@@ -1699,10 +1852,17 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const entry = get().redoStack[get().redoStack.length - 1];
     if (!entry) return;
     try {
-      await restoreWorkspaceData(entry.after);
+      const current = await captureWorkspace();
+      await restoreWorkspaceData(entry.snapshot);
+      const undo: UndoEntry = {
+        id: entry.id,
+        label: entry.label,
+        at: nowIso(),
+        before: current,
+      };
       set((state) => ({
         redoStack: state.redoStack.slice(0, -1),
-        undoStack: [...state.undoStack, entry],
+        undoStack: [...state.undoStack, undo].slice(-UNDO_LIMIT),
       }));
       persistHistory();
       toast(toastText().redoDone, { description: entry.label, variant: "success" });
@@ -1903,30 +2063,56 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       }
       const id = record[pk.name];
       const ownerId = record[table.ownerColumn];
+      // Use the real PATCH route for this table instead of assuming /courses.
+      const patchRoute = get().routes.find(
+        (route) => route.enabled && route.table === table.name && route.method === "PATCH",
+      );
+      if (!patchRoute) {
+        toast(toastText().idorUnavailable, { description: toastText().idorNoPatch, variant: "error" });
+        return null;
+      }
+      const path = patchRoute.path.replace(/:id\b/g, encodeURIComponent(String(id)));
       const response = await get().sendApiRequest({
         method: "PATCH",
-        path: `/courses/${String(id)}`,
+        path,
         body: { title: `IDOR probe ${Date.now()}` },
       });
-      const safe = response.status === 401 || response.status === 403;
+      const verdict: IdorVerdict =
+        response.status === 401 || response.status === 403
+          ? "safe"
+          : response.status >= 200 && response.status < 300
+            ? "unsafe"
+            : "inconclusive";
+      const safe = verdict === "safe";
       const probe: IdorProbeResult = {
         status: response.status,
         safe,
+        verdict,
         table: table.name,
         recordId: id,
         ownerId,
         actorName: actor.name,
         actorRole: actor.role,
-        message: safe
-          ? `Safe: ${actor.name} was blocked from another user's course.`
-          : `Unsafe: ${actor.name} mutated a course owned by user ${String(ownerId)}.`,
+        message:
+          verdict === "safe"
+            ? `Safe: ${actor.name} was blocked from another user's ${table.name} row.`
+            : verdict === "unsafe"
+              ? `Unsafe: ${actor.name} mutated a ${table.name} row owned by user ${String(ownerId)}.`
+              : `Inconclusive: ${patchRoute.method} ${patchRoute.path} answered ${response.status}, so no write was attempted.`,
         at: nowIso(),
       };
       set({ lastIdorResult: probe });
-      toast(safe ? toastText().idorBlockedTitle : toastText().idorVulnTitle, {
-        description: probe.message,
-        variant: safe ? "success" : "error",
-      });
+      toast(
+        verdict === "safe"
+          ? toastText().idorBlockedTitle
+          : verdict === "unsafe"
+            ? toastText().idorVulnTitle
+            : toastText().idorInconclusiveTitle,
+        {
+          description: probe.message,
+          variant: verdict === "safe" ? "success" : verdict === "unsafe" ? "error" : "default",
+        },
+      );
       return probe;
     } catch (error) {
       toast(toastText().idorFailed, {

@@ -960,6 +960,12 @@ export function RequestRunner({ route }: { route: ApiRoute | null }) {
                     setBody(value);
                     setBodyError(null);
                   }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault();
+                      if (!sending) void send();
+                    }
+                  }}
                   language="json"
                   height="auto"
                   minHeight="0px"

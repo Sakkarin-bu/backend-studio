@@ -16,11 +16,31 @@ import { DataStudio } from "@/components/studios/DataStudio";
 import { Button } from "@/components/ui/button";
 import { NAV_ITEMS, navItemsFor } from "@/components/workspace/nav-items";
 import { detectLanguage, UI_TEXT } from "@/lib/i18n";
+import { StudioBoundary } from "@/components/common/StudioBoundary";
+import { clearWorkspace } from "@/lib/db/indexeddb-store";
 
 function BootScreen({ error, onRetry }: { error: string | null; onRetry: () => void }) {
   const language = useStudioStore((state) => state.language);
   const t = UI_TEXT[language].boot;
   const [step, setStep] = React.useState(0);
+  const [confirmFresh, setConfirmFresh] = React.useState(false);
+  const [resetting, setResetting] = React.useState(false);
+
+  async function startFresh() {
+    if (!confirmFresh) {
+      setConfirmFresh(true);
+      return;
+    }
+    setResetting(true);
+    try {
+      // Drop the saved blob + metadata; a reload then seeds the starter
+      // workspace. This is the only escape from a boot loop.
+      await clearWorkspace();
+    } finally {
+      window.location.reload();
+    }
+  }
+
   React.useEffect(() => {
     if (error) return;
     const timer = window.setInterval(() => {
@@ -51,10 +71,24 @@ function BootScreen({ error, onRetry }: { error: string | null; onRetry: () => v
                 <p className="mt-1 break-words font-mono text-[10.5px] leading-relaxed text-muted-foreground">
                   {error}
                 </p>
-                <Button variant="outline" size="sm" className="mt-3" onClick={onRetry}>
-                  <RefreshCw />
-                  {t.retry}
-                </Button>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button variant="outline" size="sm" onClick={onRetry} disabled={resetting}>
+                    <RefreshCw />
+                    {t.retry}
+                  </Button>
+                  <Button
+                    variant={confirmFresh ? "destructive" : "ghost"}
+                    size="sm"
+                    onClick={() => void startFresh()}
+                    disabled={resetting}
+                  >
+                    {resetting ? <Loader2 className="animate-spin" /> : null}
+                    {t.startFresh}
+                  </Button>
+                </div>
+                <p className="mt-2 text-[10.5px] leading-relaxed text-muted-foreground">
+                  {t.startFreshHint}
+                </p>
               </div>
             </div>
           </div>
@@ -165,6 +199,21 @@ export function WorkspaceApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [setView]);
 
+  React.useEffect(() => {
+    function flush() {
+      void useStudioStore.getState().flushPersistence();
+    }
+    function onVisibility() {
+      if (document.visibilityState === "hidden") flush();
+    }
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   if (!initialized) {
     return (
       <BootScreen error={bootError} onRetry={() => window.location.reload()} />
@@ -190,7 +239,9 @@ export function WorkspaceApp() {
               aria-hidden={view !== "er"}
               className={view === "er" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}
             >
-              <ErStudio />
+              <StudioBoundary name="ER & Schema">
+                <ErStudio />
+              </StudioBoundary>
             </div>
           ) : null}
           {visitedViews.api ? (
@@ -198,7 +249,9 @@ export function WorkspaceApp() {
               aria-hidden={view !== "api"}
               className={view === "api" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}
             >
-              <ApiStudio />
+              <StudioBoundary name="API & Requests">
+                <ApiStudio />
+              </StudioBoundary>
             </div>
           ) : null}
           {visitedViews.rbac ? (
@@ -206,7 +259,9 @@ export function WorkspaceApp() {
               aria-hidden={view !== "rbac"}
               className={view === "rbac" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}
             >
-              <RbacStudio />
+              <StudioBoundary name="RBAC & Security">
+                <RbacStudio />
+              </StudioBoundary>
             </div>
           ) : null}
           {visitedViews.data ? (
@@ -214,7 +269,9 @@ export function WorkspaceApp() {
               aria-hidden={view !== "data"}
               className={view === "data" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}
             >
-              <DataStudio />
+              <StudioBoundary name="Live Data & SQL">
+                <DataStudio />
+              </StudioBoundary>
             </div>
           ) : null}
         </main>

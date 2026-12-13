@@ -1,5 +1,5 @@
-import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { BackupMeta, SnapshotMeta, StoredBackup, StoredSnapshot, UndoEntry, WorkspaceMeta } from "@/types/studio";
+import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import type { BackupMeta, RedoEntry, SnapshotMeta, StoredBackup, StoredSnapshot, UndoEntry, WorkspaceMeta } from "@/types/studio";
 
 interface BackendStudioDB extends DBSchema {
   meta: {
@@ -18,7 +18,7 @@ interface BackendStudioDB extends DBSchema {
   };
   history: {
     key: string;
-    value: UndoEntry[];
+    value: UndoEntry[] | RedoEntry[];
   };
 }
 
@@ -79,11 +79,6 @@ export async function saveDatabaseBytes(bytes: Uint8Array): Promise<void> {
   await db.put("meta", bytes, "database");
 }
 
-export async function markSeeded(): Promise<void> {
-  const db = await getDatabase();
-  await db.put("meta", { seededAt: new Date().toISOString(), version: 1 }, "seed");
-}
-
 export async function listSnapshots(): Promise<SnapshotMeta[]> {
   const db = await getDatabase();
   const all = await db.getAll("snapshots");
@@ -135,13 +130,13 @@ export async function clearBackups(): Promise<void> {
   await db.clear("backups");
 }
 
-export async function loadHistory(): Promise<{ undo: UndoEntry[]; redo: UndoEntry[] }> {
+export async function loadHistory(): Promise<{ undo: UndoEntry[]; redo: RedoEntry[] }> {
   const db = await getDatabase();
   const [undo, redo] = await Promise.all([db.get("history", "undo"), db.get("history", "redo")]);
-  return { undo: undo ?? [], redo: redo ?? [] };
+  return { undo: (undo as UndoEntry[] | undefined) ?? [], redo: (redo as RedoEntry[] | undefined) ?? [] };
 }
 
-export async function saveHistory(undo: UndoEntry[], redo: UndoEntry[]): Promise<void> {
+export async function saveHistory(undo: UndoEntry[], redo: RedoEntry[]): Promise<void> {
   const db = await getDatabase();
   await db.put("history", undo, "undo");
   await db.put("history", redo, "redo");
@@ -153,13 +148,4 @@ export async function clearWorkspace(): Promise<void> {
   await db.clear("snapshots");
   // Backups intentionally survive a workspace reset: they are the safety net
   // taken right before it. Only an explicit clearBackups() removes them.
-}
-
-export async function destroyWorkspace(): Promise<void> {
-  if (database) {
-    const resolved = await database;
-    resolved.close();
-    database = null;
-  }
-  await deleteDB(DB_NAME);
 }

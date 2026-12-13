@@ -17,10 +17,6 @@ export function makeId(prefix = "id"): string {
   return `${prefix}_${random}`;
 }
 
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB"];
@@ -79,8 +75,13 @@ export function downloadText(filename: string, text: string): void {
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = filename;
+  anchor.rel = "noopener";
+  // Firefox needs the anchor in the document; Safari cancels the download if
+  // the object URL is revoked before it starts, so revoke on a later tick.
+  document.body.appendChild(anchor);
   anchor.click();
-  URL.revokeObjectURL(url);
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function copyText(text: string): Promise<boolean> {

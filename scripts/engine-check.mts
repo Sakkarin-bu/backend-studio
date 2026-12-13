@@ -5,6 +5,7 @@ import { createActorToken } from "@/lib/crypto/hash-engine";
 import { prepareRecord } from "@/lib/engine/validator";
 import { syncTablesFromDb, type DbTableInfo } from "@/lib/db/schema-sync";
 import { splitSqlStatements, translateMysqlToSqlite } from "@/lib/db/mysql-compat";
+import { buildCreateTable, defaultLiteral } from "@/lib/db/schema-compiler";
 import { generateExportBundle } from "@/lib/exporter/generators";
 import type { MockApiRequest, MockApiResponse, QueryResult } from "@/types/studio";
 
@@ -255,6 +256,39 @@ const idor = await call("PATCH", `/courses/${String(otherCourse?.id)}`, {
 check("IDOR patch 403", idor.status === 403, idor.status);
 const otherAfter = execOne("SELECT title FROM courses WHERE id = ?", [otherCourse?.id]);
 check("IDOR row untouched", otherAfter.rows[0]?.title === otherCourse?.title, otherAfter.rows[0]);
+
+// OWN_ONLY may not hand a row to another owner, even from the owner themself.
+const transfer = await call("PATCH", `/courses/${String(ownCourse?.id)}`, {
+  token: aliceToken,
+  body: { owner_id: 2, title: "Transfer attempt" },
+});
+const transferRow = execOne("SELECT owner_id FROM courses WHERE id = ?", [ownCourse?.id]);
+check(
+  "OWN_ONLY update cannot transfer ownership",
+  Number(transferRow.rows[0]?.owner_id) === 1,
+  { status: transfer.status, owner: transferRow.rows[0] },
+);
+
+// Numeric filters must reject junk instead of binding NaN (→ NULL → empty 200).
+const badFilter = await call("GET", "/courses?filter[price]=abc");
+check("numeric filter rejects junk", badFilter.status === 400, badFilter.status);
+
+// Malformed percent-encoding must not escape matchRoute as a 500.
+const badEscape = await call("GET", "/courses/%E0%A4%A");
+check("malformed path escape is not a 500", badEscape.status < 500, badEscape.status);
+
+// A client echoing the stored hash back must not get it hashed twice.
+const storedHash = String(execOne("SELECT password_hash FROM users WHERE id = 1").rows[0]?.password_hash ?? "");
+const echoHash = await call("PATCH", "/users/1", {
+  token: rootToken,
+  body: { password_hash: storedHash },
+});
+const rehashed = execOne("SELECT password_hash FROM users WHERE id = 1");
+check(
+  "echoed hash is not hashed twice",
+  echoHash.status === 200 && String(rehashed.rows[0]?.password_hash ?? "") === storedHash,
+  { status: echoHash.status, before: storedHash, after: rehashed.rows[0]?.password_hash },
+);
 
 const ownPatch = await call("PATCH", `/courses/${String(ownCourse?.id)}`, {
   token: aliceToken,
@@ -515,6 +549,32 @@ check(
   /INTEGER PRIMARY KEY AUTOINCREMENT/.test(String(mysqlDdl.rows[0]?.sql ?? "")),
   mysqlDdl.rows[0]?.sql,
 );
+
+const dmlWithMysqlWords =
+  "INSERT INTO mysql_users (name, email) VALUES ('AUTO_INCREMENT and VARCHAR(50) rules', 'x@y.z')";
+check(
+  "mysql shim leaves DML string literals untouched",
+  translateMysqlToSqlite(dmlWithMysqlWords) === dmlWithMysqlWords,
+  translateMysqlToSqlite(dmlWithMysqlWords),
+);
+
+const injectedDefault = "'x'); DROP TABLE orders; --'";
+check(
+  "defaultLiteral re-quotes an injected statement",
+  defaultLiteral(injectedDefault) === "'x''); DROP TABLE orders; --'",
+  defaultLiteral(injectedDefault),
+);
+const injectDdl = buildCreateTable({
+  id: "tbl_inject",
+  name: "inject_demo",
+  ownerColumn: null,
+  position: { x: 0, y: 0 },
+  columns: [
+    { id: "c_pk", name: "id", type: "INTEGER", primaryKey: true, autoIncrement: true, notNull: false, unique: false, default: null, foreignKey: null, validation: {}, transform: "none", hash: "none", hidden: false },
+    { id: "c_body", name: "body", type: "TEXT", primaryKey: false, autoIncrement: false, notNull: false, unique: false, default: injectedDefault, foreignKey: null, validation: {}, transform: "none", hash: "none", hidden: false },
+  ],
+} as never);
+check("generated DDL cannot inject a second statement", !injectDdl.includes("'x'); DROP"), injectDdl);
 
 const counts = execOne("SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM courses) AS courses, (SELECT COUNT(*) FROM orders) AS orders");
 const bundle = generateExportBundle({

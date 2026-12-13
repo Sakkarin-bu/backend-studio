@@ -158,13 +158,6 @@ export function startMockBridge(
   };
 }
 
-export function stopMockBridge(): void {
-  channel?.close();
-  channel = null;
-  provider = null;
-  completion = null;
-}
-
 export async function executeDirectRequest(
   request: MockApiRequest,
   contextProvider: Provider,

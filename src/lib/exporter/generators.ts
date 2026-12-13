@@ -6,7 +6,7 @@ import type {
   PolicyMap,
   TableSchema,
 } from "@/types/studio";
-import { buildDatabaseDDL, primaryKeyOf, sqlTypeFor } from "@/lib/db/schema-compiler";
+import { buildDatabaseDDL, primaryKeyOf } from "@/lib/db/schema-compiler";
 import { isBypassActor, policyKey } from "@/lib/engine/rbac-evaluator";
 import { samplePayload } from "@/lib/engine/sample-payload";
 import { quoteIdent } from "@/lib/utils";
@@ -472,10 +472,6 @@ export function generateExportBundle(input: GeneratorInput): ExportBundle {
     fetch: fetchSnippet(input),
     middleware: middlewareSnippet(input),
   };
-}
-
-export function columnTypeLabel(column: ColumnSchema): string {
-  return sqlTypeFor(column.type, "sqlite");
 }
 
 export { primaryKeyOf };

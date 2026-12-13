@@ -25,6 +25,7 @@ import {
   Delete02Icon,
   DocumentCodeIcon,
   Download01Icon,
+  Edit02Icon,
   EraserIcon,
   EyeOffIcon,
   FileCodeIcon,
@@ -156,6 +157,7 @@ export const Network = createIcon(NetworkIcon);
 export const PackageCheck = createIcon(PackageCheckIcon);
 export const PanelLeftClose = createIcon(PanelLeftCloseIcon);
 export const PanelLeftOpen = createIcon(PanelLeftOpenIcon);
+export const Pencil = createIcon(Edit02Icon);
 export const Play = createIcon(PlayIcon);
 export const PlayCircle = createIcon(PlayCircleIcon);
 export const Plus = createIcon(Add01Icon);

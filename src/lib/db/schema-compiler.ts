@@ -32,14 +32,23 @@ export function sqlTypeFor(type: SqlType, dialect: SqlDialect): string {
 }
 
 const RAW_DEFAULT =
-  /^(null|true|false|current_timestamp|current_date|current_time|-?\d+(\.\d+)?|'.*'|".*"|\(.*\))$/i;
+  /^(null|true|false|current_timestamp|current_date|current_time|-?\d+(\.\d+)?|\(.*\))$/i;
 
-/** SQLite/PG default literal from the UI string. Bare words become quoted text. */
+/**
+ * SQLite/PG default literal from the UI string. Bare words become quoted text.
+ * Single-quoted input is re-quoted instead of passed through: a default typed
+ * as `'x'); DROP TABLE orders; --'` must stay one string literal, never a
+ * second statement in the generated DDL.
+ */
 export function defaultLiteral(value: string | null): string | null {
   if (value === null) return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  if (RAW_DEFAULT.test(trimmed)) return trimmed;
+  if (/^'[\s\S]*'$/.test(trimmed)) {
+    const inner = trimmed.slice(1, -1).replace(/''/g, "'");
+    return `'${inner.replace(/'/g, "''")}'`;
+  }
+  if (RAW_DEFAULT.test(trimmed)) return trimmed.replace(/^"(.*)"$/s, "'$1'");
   return `'${trimmed.replace(/'/g, "''")}'`;
 }
 
@@ -211,10 +220,6 @@ export function validateTableSchema(
 
 export function primaryKeyOf(table: TableSchema): ColumnSchema | null {
   return table.columns.find((column) => column.primaryKey) ?? null;
-}
-
-export function uniqueColumnsOf(table: TableSchema): ColumnSchema[] {
-  return table.columns.filter((column) => column.unique);
 }
 
 export function childForeignKeys(
