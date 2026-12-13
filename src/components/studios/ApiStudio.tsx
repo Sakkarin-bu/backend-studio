@@ -1,12 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { Braces, ListTree, Settings2 } from "@/components/ui/icons";
+import { Braces, ListTree, PlayCircle, Send, Settings2 } from "@/components/ui/icons";
 import { useStudioStore } from "@/store/useStudioStore";
 import { StudioHeader } from "@/components/common/StudioHeader";
 import { SplitPane } from "@/components/common/SplitPane";
 import { ApiRouteList } from "@/components/api/ApiRouteList";
 import { RequestRunner } from "@/components/api/RequestRunner";
+import { ScenariosPanel } from "@/components/api/ScenariosPanel";
 import { RouteConfig } from "@/components/api/RouteConfig";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,12 +18,14 @@ import { useCompactLayout } from "@/lib/hooks/use-media-query";
 export function ApiStudio() {
   const language = useStudioStore((state) => state.language);
   const t = UI_TEXT[language].studios.api;
+  const ts = UI_TEXT[language].scenarios;
   const routes = useStudioStore((state) => state.routes);
   const selectedRouteId = useStudioStore((state) => state.selectedRouteId);
   const setSelectedRouteId = useStudioStore((state) => state.setSelectedRouteId);
   const swStatus = useStudioStore((state) => state.swStatus);
 
   const compact = useCompactLayout();
+  const [mode, setMode] = React.useState<"runner" | "scenarios">("runner");
   const [routesOpen, setRoutesOpen] = React.useState(false);
   const [configOpen, setConfigOpen] = React.useState(false);
 
@@ -57,22 +60,48 @@ export function ApiStudio() {
           </div>
         }
         actions={
-          compact ? (
-            <>
-              <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setRoutesOpen(true)}>
-                <ListTree />
-                {t.routesBtn}
+          <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-0.5 rounded-md border border-border bg-surface-sunken p-0.5">
+              <Button
+                size="sm"
+                variant={mode === "runner" ? "default" : "ghost"}
+                className="h-6 gap-1 px-2 text-[10px]"
+                onClick={() => setMode("runner")}
+              >
+                <Send className="size-3" />
+                <span className="hidden sm:inline">{ts.tabRunner}</span>
               </Button>
-              <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setConfigOpen(true)} disabled={!route}>
-                <Settings2 />
-                {t.configureBtn}
+              <Button
+                size="sm"
+                variant={mode === "scenarios" ? "default" : "ghost"}
+                className="h-6 gap-1 px-2 text-[10px]"
+                onClick={() => setMode("scenarios")}
+              >
+                <PlayCircle className="size-3" />
+                <span className="hidden sm:inline">{ts.tabScenarios}</span>
               </Button>
-            </>
-          ) : null
+            </div>
+            {compact && mode === "runner" ? (
+              <>
+                <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setRoutesOpen(true)}>
+                  <ListTree />
+                  {t.routesBtn}
+                </Button>
+                <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setConfigOpen(true)} disabled={!route}>
+                  <Settings2 />
+                  {t.configureBtn}
+                </Button>
+              </>
+            ) : null}
+          </div>
         }
       />
 
-      {compact ? (
+      {mode === "scenarios" ? (
+        <div className="min-h-0 flex-1">
+          <ScenariosPanel />
+        </div>
+      ) : compact ? (
         <>
           <div className="min-h-0 flex-1">
             <RequestRunner key={routeKey} route={route} />
