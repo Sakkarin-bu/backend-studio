@@ -71,6 +71,15 @@ export function toNumber(value: unknown, fallback = 0): number {
 
 export function downloadText(filename: string, text: string): void {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  downloadBlob(filename, blob);
+}
+
+export function downloadBytes(filename: string, bytes: Uint8Array, mime = "application/octet-stream"): void {
+  const blob = new Blob([new Uint8Array(bytes)], { type: mime });
+  downloadBlob(filename, blob);
+}
+
+function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

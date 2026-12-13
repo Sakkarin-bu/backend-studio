@@ -7,6 +7,7 @@ import { syncTablesFromDb, type DbTableInfo } from "@/lib/db/schema-sync";
 import { splitSqlStatements, translateMysqlToSqlite } from "@/lib/db/mysql-compat";
 import { buildCreateTable, defaultLiteral } from "@/lib/db/schema-compiler";
 import { DEFAULT_AUTH_SETTINGS, resolveUsersSpec } from "@/lib/engine/auth-service";
+import { parseCsv, parseJsonRows, toCsv } from "@/lib/db/csv";
 import { evaluateAssertion, extractValue, getPathValue, renderTemplate, templateVars, type AssertionResult } from "@/lib/engine/scenario";
 import { generateExportBundle } from "@/lib/exporter/generators";
 import type { MockApiRequest, MockApiResponse, QueryResult, ScenarioAssertion } from "@/types/studio";
@@ -657,6 +658,29 @@ check(
   execOne("DROP TABLE _auth_sessions");
   const afterDrop = await call("GET", "/users?limit=1", { token: pair4.accessToken });
   check("auth dropped session store revokes not 500", afterDrop.status === 401 && codeOf(afterDrop) === "session_revoked", afterDrop.status);
+}
+
+// --- CSV / JSON row parsing --------------------------------------------------
+{
+  const csvRows = parseCsv('name,note\r\n"สมชาย, ใจดี","พูด ""สวัสดี"""\nplain,x\n');
+  check("csv parses quoted comma + thai + escapes", csvRows[0]?.name === "สมชาย, ใจดี" && csvRows[0]?.note === 'พูด "สวัสดี"', csvRows[0]);
+  check("csv parses crlf and plain rows", csvRows.length === 2 && csvRows[1]?.name === "plain", csvRows.length);
+  check("csv strips bom", parseCsv("\uFEFFa,b\n1,2")[0]?.a === "1");
+  const back = parseCsv(toCsv(["name", "note"], [{ name: 'a"b', note: "x,y" }, { name: "สมหญิง", note: null }]));
+  check(
+    "csv round trip escapes",
+    back[0]?.name === 'a"b' && back[0]?.note === "x,y" && back[1]?.name === "สมหญิง" && back[1]?.note === "",
+    back,
+  );
+  check("json rows array", parseJsonRows('[{"a":1}]')[0]?.a === 1);
+  check("json rows data wrapper", parseJsonRows('{"data":[{"a":2}]}')[0]?.a === 2);
+  let jsonThrew = false;
+  try {
+    parseJsonRows("{nope");
+  } catch {
+    jsonThrew = true;
+  }
+  check("json rows malformed throws", jsonThrew);
 }
 
 // --- MySQL-flavoured script pasted into the SQL console ---------------------
