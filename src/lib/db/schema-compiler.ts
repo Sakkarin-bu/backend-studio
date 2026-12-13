@@ -5,7 +5,7 @@ import type {
 } from "@/types/studio";
 import { quoteIdent } from "@/lib/utils";
 
-export type SqlDialect = "sqlite" | "postgres";
+export type SqlDialect = "sqlite" | "postgres" | "mysql";
 
 const POSTGRES_TYPES: Record<SqlType, string> = {
   INTEGER: "integer",
@@ -27,8 +27,20 @@ const SQLITE_AFFINITY: Record<SqlType, string> = {
   JSON: "TEXT",
 };
 
+const MYSQL_TYPES: Record<SqlType, string> = {
+  INTEGER: "INT",
+  TEXT: "TEXT",
+  REAL: "DOUBLE",
+  BLOB: "BLOB",
+  BOOLEAN: "TINYINT(1)",
+  DATETIME: "DATETIME",
+  JSON: "JSON",
+};
+
 export function sqlTypeFor(type: SqlType, dialect: SqlDialect): string {
-  return dialect === "postgres" ? POSTGRES_TYPES[type] : SQLITE_AFFINITY[type];
+  if (dialect === "postgres") return POSTGRES_TYPES[type];
+  if (dialect === "mysql") return MYSQL_TYPES[type];
+  return SQLITE_AFFINITY[type];
 }
 
 const RAW_DEFAULT =
@@ -52,7 +64,7 @@ export function defaultLiteral(value: string | null): string | null {
   return `'${trimmed.replace(/'/g, "''")}'`;
 }
 
-function columnDefinition(
+export function columnDefinition(
   column: ColumnSchema,
   dialect: SqlDialect,
   inlinePrimaryKey: boolean,
@@ -67,7 +79,8 @@ function columnDefinition(
 
   if (inlinePrimaryKey && column.primaryKey) {
     parts.push("PRIMARY KEY");
-    if (dialect === "sqlite" && column.autoIncrement) parts.push("AUTOINCREMENT");
+    if (column.autoIncrement && dialect === "sqlite") parts.push("AUTOINCREMENT");
+    if (column.autoIncrement && dialect === "mysql") parts.push("AUTO_INCREMENT");
   }
   if (column.notNull && !(inlinePrimaryKey && column.primaryKey)) parts.push("NOT NULL");
   if (column.unique && !(inlinePrimaryKey && column.primaryKey)) parts.push("UNIQUE");
@@ -116,7 +129,9 @@ export function buildDatabaseDDL(
   const header =
     dialect === "sqlite"
       ? "-- Backend Studio — SQLite DDL\nPRAGMA foreign_keys = ON;\n"
-      : "-- Backend Studio — PostgreSQL DDL\n";
+      : dialect === "mysql"
+        ? "-- Backend Studio — MySQL DDL\n"
+        : "-- Backend Studio — PostgreSQL DDL\n";
   return `${header}\n${tables
     .map((table) => buildCreateTable(table, dialect))
     .join("\n\n")}\n`;

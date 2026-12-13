@@ -4,8 +4,10 @@ import * as React from "react";
 import {
   Boxes,
   ChevronRight,
+  Database,
   Download,
   History,
+  LogOut,
   MoreHorizontal,
   Monitor,
   PanelLeftClose,
@@ -29,7 +31,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatBytes, formatRelativeTime, cn } from "@/lib/utils";
-import { UI_TEXT } from "@/lib/i18n";
+import { fill, UI_TEXT } from "@/lib/i18n";
 
 /**
  * On small screens Undo/Redo fold into this menu so the primary actions
@@ -125,8 +127,12 @@ export function TopBar({
   const redoStack = useStudioStore((state) => state.redoStack);
   const undoAction = useStudioStore((state) => state.undo);
   const redoAction = useStudioStore((state) => state.redo);
-  const setMiniAppOpen = useStudioStore((state) => state.setMiniAppOpen);
+  const runtimeMode = useStudioStore((state) => state.runtimeMode);
+  const setRuntimeMode = useStudioStore((state) => state.setRuntimeMode);
+  const serverUser = useStudioStore((state) => state.serverUser);
+  const serverLogout = useStudioStore((state) => state.serverLogout);
   const tb = UI_TEXT[language].topbar;
+  const sm = UI_TEXT[language].serverMode;
   const studio = navItemFor(view, language);
   const errors = traces.filter((trace) => trace.status >= 400).length;
   const persistenceHealthy = !lastSaveError;
@@ -276,16 +282,52 @@ export function TopBar({
             <TooltipContent side="bottom">{tb.snapshotsTitle}</TooltipContent>
           </Tooltip>
 
-          <Button
-            variant="default"
-            size="sm"
-            onClick={() => setMiniAppOpen(true)}
-            className="gap-1.5 px-2.5"
-            aria-label={tb.openMiniApp}
+          <div
+            className="flex items-center gap-0.5 rounded-md border border-border bg-surface-sunken p-0.5"
+            role="group"
+            aria-label={`${sm.modeLocal} / ${sm.modeServer}`}
           >
-            <Monitor />
-            <span className="hidden text-[11px] sm:inline">{tb.openMiniApp}</span>
-          </Button>
+            <Button
+              size="sm"
+              variant={runtimeMode === "local" ? "default" : "ghost"}
+              className="h-6 gap-1 px-2 text-[10px]"
+              onClick={() => setRuntimeMode("local")}
+              aria-label={sm.modeLocal}
+            >
+              <Monitor className="size-3.5" />
+              <span className="hidden sm:inline">{sm.modeLocal}</span>
+            </Button>
+            <Button
+              size="sm"
+              variant={runtimeMode === "server" ? "default" : "ghost"}
+              className="h-6 gap-1 px-2 text-[10px]"
+              onClick={() => setRuntimeMode("server")}
+              aria-label={sm.modeServer}
+            >
+              <Database className="size-3.5" />
+              <span className="hidden sm:inline">{sm.modeServer}</span>
+            </Button>
+          </div>
+
+          {runtimeMode === "server" && serverUser ? (
+            <>
+              <span
+                className="hidden max-w-[150px] truncate text-[10px] text-muted-foreground lg:inline"
+                title={serverUser.email}
+              >
+                {fill(sm.signedInAs, { name: serverUser.name })}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground"
+                aria-label={sm.logoutBtn}
+                onClick={() => void serverLogout()}
+              >
+                <LogOut />
+              </Button>
+            </>
+          ) : null}
 
           <Button
             variant="outline"

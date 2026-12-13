@@ -200,12 +200,11 @@ export interface ScenarioRunResult {
   steps: StepRunResult[];
 }
 
-/** A user-authored mini frontend (Phase 5 builder): one HTML/JS document. */
-export interface MiniAppProject {
-  id: string;
+export interface ServerUser {
+  id: number;
+  email: string;
   name: string;
-  html: string;
-  updatedAt: string;
+  role: string;
 }
 
 export interface WorkspaceMeta {
@@ -219,7 +218,10 @@ export interface WorkspaceMeta {
   authSettings: AuthSettings;
   scenarios: TestScenario[];
   variables: Record<string, string>;
-  miniApps: MiniAppProject[];
+  /** "local" = SQLite WASM in the tab; "server" = connected real backend. */
+  runtimeMode: "local" | "server";
+  /** Empty means same origin as the studio; otherwise the CMS server origin. */
+  serverUrl: string;
   createdAt: string;
   updatedAt: string;
 }

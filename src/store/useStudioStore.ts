@@ -19,7 +19,7 @@ import type {
   AuthSettings,
   AuthSessionState,
   TestScenario,
-  MiniAppProject,
+  ServerUser,
   ScenarioRunResult,
   StepRunResult,
   TraceEntry,
@@ -30,6 +30,7 @@ import type {
   WorkspaceSnapshotData,
 } from "@/types/studio";
 import { sqlite } from "@/lib/db/sqlite-client";
+import { dbExec, dbExecBatch, dbExecScript, dbMigrate } from "@/lib/db/client-db";
 import {
   clearBackups as clearBackupsRecord,
   clearWorkspace,
@@ -128,8 +129,18 @@ interface StudioStore {
   variables: Record<string, string>;
   lastScenarioRun: ScenarioRunResult | null;
   scenarioRunning: boolean;
-  miniAppOpen: boolean;
-  setMiniAppOpen: (open: boolean) => void;
+  runtimeMode: "local" | "server";
+  serverUrl: string;
+  serverUser: ServerUser | null;
+  serverAuthStatus: "unknown" | "guest" | "authed" | "unavailable";
+  serverHasAdmin: boolean;
+  setRuntimeMode: (mode: "local" | "server") => void;
+  setServerUrl: (url: string) => void;
+  refreshServerAuth: () => Promise<void>;
+  serverLogin: (email: string, password: string) => Promise<string | null>;
+  serverRegister: (name: string, email: string, password: string) => Promise<string | null>;
+  serverLogout: () => Promise<void>;
+  connectServerMeta: () => Promise<void>;
   upsertScenario: (scenario: TestScenario) => void;
   deleteScenario: (id: string) => void;
   setWorkspaceVariable: (key: string, value: string) => void;
@@ -138,9 +149,6 @@ interface StudioStore {
   exportDatabaseFile: () => Promise<void>;
   importDatabaseFile: (file: File) => Promise<string | null>;
   importRows: (tableName: string, rows: Record<string, unknown>[]) => Promise<string | null>;
-  miniApps: MiniAppProject[];
-  upsertMiniApp: (project: MiniAppProject) => void;
-  deleteMiniApp: (id: string) => void;
   authSession: AuthSessionState | null;
   setAuthSettings: (patch: Partial<AuthSettings>) => void;
   loginWithPassword: (email: string, password: string) => Promise<string | null>;
@@ -229,6 +237,7 @@ interface StudioStore {
 
 let initializePromise: Promise<void> | null = null;
 let metaSaveTimer: number | null = null;
+let serverMetaTimer: number | null = null;
 let dbSaveTimer: number | null = null;
 let dbSaveChain: Promise<void> = Promise.resolve();
 let persistenceEpoch = 0;
@@ -245,7 +254,8 @@ function currentMeta(state: StudioStore): WorkspaceMeta {
     authSettings: state.authSettings,
     scenarios: state.scenarios,
     variables: state.variables,
-    miniApps: state.miniApps,
+    runtimeMode: state.runtimeMode,
+    serverUrl: state.serverUrl,
     createdAt: state.workspaceCreatedAt,
     updatedAt: nowIso(),
   };
@@ -258,12 +268,64 @@ function scheduleMetaSave(): void {
     metaSaveTimer = null;
     const state = useStudioStore.getState();
     if (!state.initialized) return;
-    void saveWorkspaceMeta(currentMeta(state)).catch((error) => {
+    void saveWorkspaceMeta(currentMeta(state))
+      .then(() => {
+        if (state.runtimeMode === "server") scheduleServerMetaSave();
+      })
+      .catch((error) => {
+        useStudioStore.setState({
+          lastSaveError: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }, 350);
+}
+
+function scheduleServerMetaSave(): void {
+  if (typeof window === "undefined") return;
+  if (serverMetaTimer) window.clearTimeout(serverMetaTimer);
+  serverMetaTimer = window.setTimeout(() => {
+    serverMetaTimer = null;
+    void pushMetaToServer().catch((error) => {
       useStudioStore.setState({
         lastSaveError: error instanceof Error ? error.message : String(error),
       });
     });
-  }, 350);
+  }, 600);
+}
+
+async function pushMetaToServer(): Promise<void> {
+  const state = useStudioStore.getState();
+  if (state.runtimeMode !== "server" || state.serverAuthStatus !== "authed") return;
+  const response = await serverFetch("/api/admin/meta", {
+    method: "PUT",
+    body: JSON.stringify({ meta: currentMeta(state) }),
+  });
+  if (!response.ok) throw new Error(`Server meta save failed (${response.status})`);
+  const sync = await serverFetch("/api/admin/sync-ddl", {
+    method: "POST",
+    body: JSON.stringify({ tables: currentMeta(state).tables }),
+  });
+  if (!sync.ok) throw new Error(`Server DDL sync failed (${sync.status})`);
+}
+
+async function serverFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const state = useStudioStore.getState();
+  const base = state.serverUrl.replace(/\/+$/, "");
+  let token: string | null = null;
+  try {
+    token = window.sessionStorage.getItem("bs-server-token");
+  } catch {
+    token = null;
+  }
+  return fetch(`${base}${path}`, {
+    credentials: "include",
+    ...init,
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...((init.headers as Record<string, string> | undefined) || {}),
+    },
+  });
 }
 
 function scheduleDbSave(delay = 500): void {
@@ -373,17 +435,8 @@ function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
       if (typeof value === "string") variables[key] = value;
     }
   }
-  const miniApps: MiniAppProject[] = (Array.isArray(meta.miniApps) ? meta.miniApps : [])
-    .filter(
-      (project): project is MiniAppProject =>
-        !!project && typeof project === "object" && typeof project.id === "string" && typeof project.html === "string",
-    )
-    .map((project) => ({
-      id: project.id,
-      name: typeof project.name === "string" && project.name ? project.name : "Untitled app",
-      html: project.html,
-      updatedAt: typeof project.updatedAt === "string" ? project.updatedAt : nowIso(),
-    }));
+  const runtimeMode: WorkspaceMeta["runtimeMode"] = meta.runtimeMode === "server" ? "server" : "local";
+  const serverUrl = typeof meta.serverUrl === "string" ? meta.serverUrl : "";
   return {
     version: WORKSPACE_VERSION,
     tables,
@@ -395,7 +448,8 @@ function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
     authSettings: resolveAuthSettings(meta.authSettings),
     scenarios,
     variables,
-    miniApps,
+    runtimeMode,
+    serverUrl,
     createdAt: meta.createdAt ?? nowIso(),
     updatedAt: meta.updatedAt ?? nowIso(),
   };
@@ -591,7 +645,8 @@ async function restoreWorkspaceData(snap: WorkspaceSnapshotData): Promise<void> 
     authSettings: meta.authSettings,
     scenarios: meta.scenarios,
     variables: meta.variables,
-    miniApps: meta.miniApps,
+    runtimeMode: meta.runtimeMode,
+    serverUrl: meta.serverUrl,
     lastScenarioRun: null,
     scenarioRunning: false,
     workspaceCreatedAt: meta.createdAt,
@@ -649,20 +704,20 @@ async function takeBackup(label: string): Promise<void> {
 // --- SQL -> schema sync ----------------------------------------------------
 
 async function introspectDbTables(): Promise<DbTableInfo[]> {
-  const tablesResult = await sqlite.exec(
+  const tablesResult = await dbExec(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_auth_%' ORDER BY name",
   );
   const infos: DbTableInfo[] = [];
   for (const row of tablesResult.rows) {
     const name = String(row.name);
     const literal = `'${name.replaceAll("'", "''")}'`;
-    const columnsResult = await sqlite.exec(`PRAGMA table_info(${literal})`);
-    const fkResult = await sqlite.exec(`PRAGMA foreign_key_list(${literal})`);
-    const indexResult = await sqlite.exec(`PRAGMA index_list(${literal})`);
+    const columnsResult = await dbExec(`PRAGMA table_info(${literal})`);
+    const fkResult = await dbExec(`PRAGMA foreign_key_list(${literal})`);
+    const indexResult = await dbExec(`PRAGMA index_list(${literal})`);
     const uniqueColumns: string[] = [];
     for (const index of indexResult.rows) {
       if (Number(index.unique ?? 0) !== 1) continue;
-      const infoResult = await sqlite.exec(`PRAGMA index_info(${quoteIdent(String(index.name))})`);
+      const infoResult = await dbExec(`PRAGMA index_info(${quoteIdent(String(index.name))})`);
       if (infoResult.rows.length === 1) uniqueColumns.push(String(infoResult.rows[0].name));
     }
     infos.push({
@@ -690,6 +745,8 @@ async function syncSchemaFromDb(): Promise<boolean> {
   try {
     const state = useStudioStore.getState();
     if (!state.initialized) return false;
+    // Server mode: design meta is authoritative (synced + DDL-applied server-side).
+    if (state.runtimeMode === "server") return false;
     const dbTables = await introspectDbTables();
     const { tables, addedNames, removedNames, changed } = syncTablesFromDb(state.tables, dbTables);
     if (!changed) return false;
@@ -787,7 +844,7 @@ async function rowCountsFor(tables: TableSchema[]): Promise<Record<string, numbe
   await Promise.all(
     tables.map(async (table) => {
       try {
-        const result = await sqlite.exec(`SELECT COUNT(*) AS count FROM ${quoteIdent(table.name)}`);
+        const result = await dbExec(`SELECT COUNT(*) AS count FROM ${quoteIdent(table.name)}`);
         counts[table.name] = toNumber(result.rows[0]?.count);
       } catch {
         counts[table.name] = 0;
@@ -811,11 +868,13 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   authSettings: { ...DEFAULT_AUTH_SETTINGS },
   scenarios: [],
   variables: {},
-  miniApps: [],
   lastScenarioRun: null,
   scenarioRunning: false,
-  miniAppOpen: false,
-  setMiniAppOpen: (open) => set({ miniAppOpen: open }),
+  runtimeMode: "local",
+  serverUrl: "",
+  serverUser: null,
+  serverAuthStatus: "unknown",
+  serverHasAdmin: false,
   authSession: null,
   activeToken: null,
   tokenError: null,
@@ -891,7 +950,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
             const showcase = starterTables().find((table) => table.name === "showcase");
             if (showcase) {
               try {
-                await sqlite.execScript(buildDatabaseDDL([showcase], "sqlite"));
+                await dbExecScript(buildDatabaseDDL([showcase], "sqlite"));
                 await seedShowcaseRows(sqlite);
                 const existingRouteIds = new Set(meta.routes.map((route) => route.id));
                 const savedPolicies = savedMeta.policies ?? {};
@@ -923,7 +982,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 // Never brick boot on a migration: drop the partial table
                 // and continue with the workspace exactly as saved.
                 try {
-                  await sqlite.execScript(`DROP TABLE IF EXISTS ${quoteIdent("showcase")};`);
+                  await dbExecScript(`DROP TABLE IF EXISTS ${quoteIdent("showcase")};`);
                 } catch {
                   // Best effort cleanup.
                 }
@@ -948,6 +1007,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           actors: meta.actors,
           activeActorId: meta.activeActorId,
           tokenMode: meta.tokenMode,
+          runtimeMode: meta.runtimeMode,
+          serverUrl: meta.serverUrl,
           workspaceCreatedAt: meta.createdAt,
           initialized: true,
           booting: false,
@@ -993,6 +1054,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           });
         } catch {
           // No readable history yet — start with empty stacks.
+        }
+
+        if (get().runtimeMode === "server") {
+          await get().refreshServerAuth();
+          if (get().serverAuthStatus === "authed") await get().connectServerMeta();
         }
 
         startMockBridge(
@@ -1252,18 +1318,113 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     return result;
   },
 
-  upsertMiniApp: (project) => {
-    set((state) => ({
-      miniApps: state.miniApps.some((candidate) => candidate.id === project.id)
-        ? state.miniApps.map((candidate) => (candidate.id === project.id ? project : candidate))
-        : [...state.miniApps, project],
-    }));
+  setRuntimeMode: (mode) => {
+    set({ runtimeMode: mode, ...(mode === "server" ? { serverAuthStatus: "unknown" as const } : {}) });
+    scheduleMetaSave();
+    if (mode === "server") {
+      void get()
+        .refreshServerAuth()
+        .then(() => {
+          if (get().serverAuthStatus === "authed") void get().connectServerMeta();
+        });
+    }
+  },
+
+  setServerUrl: (url) => {
+    set({ serverUrl: url.trim() });
     scheduleMetaSave();
   },
 
-  deleteMiniApp: (id) => {
-    set((state) => ({ miniApps: state.miniApps.filter((candidate) => candidate.id !== id) }));
-    scheduleMetaSave();
+  refreshServerAuth: async () => {
+    try {
+      const me = await serverFetch("/api/auth/me");
+      if (me.ok) {
+        const body = (await me.json().catch(() => ({}))) as { user?: ServerUser };
+        if (body.user) {
+          set({ serverUser: body.user, serverAuthStatus: "authed", serverHasAdmin: true });
+          return;
+        }
+      }
+      set({ serverUser: null, serverAuthStatus: "guest" });
+      const status = await serverFetch("/api/auth/status").catch(() => null);
+      if (status?.ok) {
+        const body = (await status.json().catch(() => ({}))) as { hasAdmin?: boolean };
+        set({ serverHasAdmin: Boolean(body.hasAdmin) });
+      }
+    } catch {
+      set({ serverUser: null, serverAuthStatus: "unavailable" });
+    }
+  },
+
+  serverLogin: async (email, password) => {
+    const response = await serverFetch("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }).catch(() => null);
+    if (!response) return "Server unreachable";
+    const body = (await response.json().catch(() => ({}))) as {
+      user?: ServerUser;
+      accessToken?: string;
+      error?: { message?: string };
+    };
+    if (!response.ok || !body.user) return body.error?.message ?? `Login failed (${response.status})`;
+    if (typeof body.accessToken === "string") {
+      try {
+        window.sessionStorage.setItem("bs-server-token", body.accessToken);
+      } catch {
+        // sessionStorage unavailable — cookie auth still works same-origin.
+      }
+    }
+    set({ serverUser: body.user, serverAuthStatus: "authed", serverHasAdmin: true });
+    return null;
+  },
+
+  serverRegister: async (name, email, password) => {
+    const response = await serverFetch("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ name, email, password }),
+    }).catch(() => null);
+    if (!response) return "Server unreachable";
+    const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
+    if (!response.ok) return body.error?.message ?? `Registration failed (${response.status})`;
+    return get().serverLogin(email, password);
+  },
+
+  serverLogout: async () => {
+    await serverFetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    try {
+      window.sessionStorage.removeItem("bs-server-token");
+    } catch {
+      // ignore
+    }
+    set({ serverUser: null, serverAuthStatus: "guest" });
+  },
+
+  connectServerMeta: async () => {
+    if (get().runtimeMode !== "server") return;
+    try {
+      const response = await serverFetch("/api/admin/meta");
+      if (response.status === 404) {
+        await pushMetaToServer();
+        return;
+      }
+      if (!response.ok) return;
+      const body = (await response.json().catch(() => null)) as { meta?: WorkspaceMeta } | null;
+      if (!body?.meta || !Array.isArray(body.meta.tables)) return;
+      const meta = normalizeMeta(body.meta);
+      set({
+        tables: meta.tables,
+        routes: meta.routes,
+        policies: meta.policies,
+        actors: meta.actors,
+        tokenMode: meta.tokenMode,
+        authSettings: meta.authSettings,
+        scenarios: meta.scenarios,
+        variables: meta.variables,
+      });
+    } catch {
+      set({ serverAuthStatus: "unavailable" });
+    }
   },
 
   exportDatabaseFile: async () => {
@@ -1327,16 +1488,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
             : { sql: `INSERT INTO ${quoteIdent(table.name)} DEFAULT VALUES`, bind: [] },
         );
       }
-      await sqlite.execScript("BEGIN;");
-      try {
-        for (const statement of statements) {
-          await sqlite.exec(statement.sql, statement.bind);
-        }
-        await sqlite.execScript("COMMIT;");
-      } catch (error) {
-        await sqlite.execScript("ROLLBACK;").catch(() => undefined);
-        throw error;
-      }
+      await dbExecBatch(statements);
       await get().refreshRowCounts();
       set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
       scheduleDbSave();
@@ -1553,7 +1705,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         await takeBackup(`Before migration: ${draft.name}`);
       }
       if (!original) {
-        await sqlite.execScript(buildCreateTable(draft));
+        await dbExecScript(buildCreateTable(draft));
         nextTables = [...state.tables, draft];
         nextPolicies = mergePolicies(buildDefaultPolicies(nextTables), state.policies);
       } else {
@@ -1581,20 +1733,20 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         }
 
         if (renamed) {
-          await sqlite.exec(buildRenameTable(original.name, draft.name));
+          await dbExec(buildRenameTable(original.name, draft.name));
         }
         if (ddlChanged) {
           const source = renamed ? { ...original, name: draft.name } : original;
           const plan = buildRebuildPlan(source, draft);
           try {
-            await sqlite.migrate(plan.statements);
+            await dbMigrate(plan.statements);
           } catch (error) {
             // The rename already committed on its own (SQLite needs it before
             // the rebuild so child FKs follow). If the rebuild rolls back, undo
             // the rename too or the DB would keep the new name while state
             // still holds the old schema.
             if (renamed) {
-              await sqlite.exec(buildRenameTable(draft.name, original.name)).catch(() => undefined);
+              await dbExec(buildRenameTable(draft.name, original.name)).catch(() => undefined);
             }
             throw error;
           }
@@ -1672,7 +1824,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const undoBefore = await captureWorkspace().catch(() => null);
     try {
       await takeBackup(`Before drop: ${table.name}`);
-      await sqlite.execScript(`DROP TABLE ${quoteIdent(table.name)};`);
+      await dbExecScript(`DROP TABLE ${quoteIdent(table.name)};`);
       const tables = state.tables.filter((candidate) => candidate.id !== tableId);
       const routes = state.routes.filter(
         (route) => route.table !== table.name && route.parentTable !== table.name,
@@ -1769,7 +1921,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
             if (!parent) continue;
             const parentPk = primaryKeyOf(parent);
             if (!parentPk) continue;
-            const parentRows = await sqlite.exec(
+            const parentRows = await dbExec(
               `SELECT ${quoteIdent(parentPk.name)} AS id FROM ${quoteIdent(parent.name)} LIMIT 100`,
             );
             const ids = parentRows.rows.map((row) => row.id).filter((value) => value !== null);
@@ -1808,16 +1960,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         statements.push({ sql, bind: columns.map((column) => prepared.values[column]) });
       }
 
-      await sqlite.execScript("BEGIN;");
-      try {
-        for (const statement of statements) {
-          await sqlite.exec(statement.sql, statement.bind);
-        }
-        await sqlite.execScript("COMMIT;");
-      } catch (error) {
-        await sqlite.execScript("ROLLBACK;").catch(() => undefined);
-        throw error;
-      }
+      await dbExecBatch(statements);
 
       await get().refreshRowCounts();
       set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
@@ -1853,7 +1996,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
             .map(quoteIdent)
             .join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`
         : `INSERT INTO ${quoteIdent(table.name)} DEFAULT VALUES`;
-      await sqlite.exec(sql, columns.map((column) => prepared.values[column]));
+      await dbExec(sql, columns.map((column) => prepared.values[column]));
       await get().refreshRowCounts();
       set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
       scheduleDbSave();
@@ -1877,7 +2020,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       // Same validation/transform/hash pipeline as a PATCH from the API, but
       // driven by the manual edit form. Values equal to the stored row are not
       // re-hashed (see prepareRecord), so untouched hash columns stay intact.
-      const lookup = await sqlite.exec(
+      const lookup = await dbExec(
         `SELECT * FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(pk.name)} = ? LIMIT 1`,
         [pkValue],
       );
@@ -1896,7 +2039,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       const sql = `UPDATE ${quoteIdent(table.name)} SET ${columns
         .map((column) => `${quoteIdent(column)} = ?`)
         .join(", ")} WHERE ${quoteIdent(pk.name)} = ?`;
-      await sqlite.exec(sql, [...columns.map((column) => prepared.values[column]), existing[pk.name]]);
+      await dbExec(sql, [...columns.map((column) => prepared.values[column]), existing[pk.name]]);
       await get().refreshRowCounts();
       set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
       scheduleDbSave();
@@ -1922,15 +2065,15 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const undoBefore = await captureWorkspace().catch(() => null);
     await takeBackup("Before clear rows");
     try {
-      await sqlite.execScript(script);
+      await dbExecScript(script);
     } catch (error) {
       try {
-        await sqlite.execScript("ROLLBACK;");
+        await dbExecScript("ROLLBACK;");
       } catch {
         // No transaction was open — nothing to roll back.
       }
       try {
-        await sqlite.exec("PRAGMA foreign_keys = ON;");
+        await dbExec("PRAGMA foreign_keys = ON;");
       } catch {
         // Best effort: the next boot re-applies the pragma anyway.
       }
@@ -1961,10 +2104,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const undoBefore = await captureWorkspace().catch(() => null);
     await takeBackup("Before clear everything");
     try {
-      await sqlite.execScript(script);
+      await dbExecScript(script);
     } catch (error) {
       try {
-        await sqlite.exec("PRAGMA foreign_keys = ON;");
+        await dbExec("PRAGMA foreign_keys = ON;");
       } catch {
         // Best effort: the next boot re-applies the pragma anyway.
       }
@@ -2006,7 +2149,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const sql = `DELETE FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(pk.name)} = ?`;
     const undoBefore = await captureWorkspace().catch(() => null);
     try {
-      await sqlite.exec(sql, [pkValue]);
+      await dbExec(sql, [pkValue]);
       await get().refreshRowCounts();
       set((previous) => ({ dataRevision: previous.dataRevision + 1, dbRevision: previous.dbRevision + 1 }));
       scheduleDbSave();
@@ -2037,7 +2180,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       .replace(/[`"']/g, "")
       .replace(/\bmain\./gi, "");
     if (/\bpragma\s+foreign_keys\s*=\s*(off|0|false)/i.test(pragmaProbe)) {
-      await sqlite.exec("PRAGMA foreign_keys = ON;");
+      await dbExec("PRAGMA foreign_keys = ON;");
       return { error: "Backend Studio keeps PRAGMA foreign_keys = ON. The request was reverted." };
     }
     const undoBefore = await captureWorkspace().catch(() => null);
@@ -2052,21 +2195,21 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       const statements = splitSqlStatements(translated);
       let result: QueryResult;
       if (statements.length <= 1) {
-        result = await sqlite.exec(translated);
+        result = await dbExec(translated);
       } else {
         try {
-          const scriptResult = await sqlite.execScript(translated);
+          const scriptResult = await dbExecScript(translated);
           const last = statements[statements.length - 1];
           const lastKeyword = firstKeyword(last);
           result =
             lastKeyword === "SELECT" || lastKeyword === "WITH" || lastKeyword === "PRAGMA"
-              ? await sqlite.exec(last)
+              ? await dbExec(last)
               : scriptResult;
         } finally {
           // The regex pre-check above cannot see every spelling (`PRAGMA
           // main.foreign_keys`, quoted identifiers, comments), so always
           // restore enforcement after a multi-statement script.
-          await sqlite.exec("PRAGMA foreign_keys = ON;").catch(() => undefined);
+          await dbExec("PRAGMA foreign_keys = ON;").catch(() => undefined);
         }
       }
       const WRITE_KEYWORDS = new Set(["INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "REPLACE", "VACUUM"]);
@@ -2185,7 +2328,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         authSettings: resolveAuthSettings(meta.authSettings),
         scenarios: meta.scenarios ?? [],
         variables: meta.variables ?? {},
-        miniApps: meta.miniApps ?? [],
+        runtimeMode: meta.runtimeMode ?? "local",
+        serverUrl: meta.serverUrl ?? "",
         workspaceCreatedAt: meta.createdAt,
         snapshots: [],
         traces: [],
@@ -2238,6 +2382,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       await dbSaveChain.catch(() => undefined);
       const bytes = await sqlite.exportDb();
       await saveDatabaseBytes(bytes);
+      if (get().runtimeMode === "server") await pushMetaToServer();
       set({ dbSize: bytes.byteLength, lastSavedAt: nowIso(), lastSaveError: null });
     } catch (error) {
       set({ lastSaveError: error instanceof Error ? error.message : String(error) });
@@ -2366,6 +2511,67 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       body: input.body,
     };
 
+    if (state.runtimeMode === "server") {
+      pendingApiBefore = await captureWorkspace().catch(() => null);
+      const serverHeaders: Record<string, string> = { ...headers };
+      if (input.bearerToken === undefined) {
+        delete serverHeaders.authorization;
+        try {
+          const stored = window.sessionStorage.getItem("bs-server-token");
+          if (stored) serverHeaders.authorization = `Bearer ${stored}`;
+        } catch {
+          // sessionStorage unavailable — cookie auth still applies same-origin.
+        }
+      }
+      const startedAt = performance.now();
+      const fetchResponse = await serverFetch(path, {
+        method: input.method,
+        headers: serverHeaders,
+        ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
+      }).catch(() => null);
+      if (!fetchResponse) {
+        const failed: MockApiResponse = {
+          status: 504,
+          statusText: "Gateway Timeout",
+          headers: {},
+          body: { error: { code: "server_unreachable", message: "Could not reach the connected server." } },
+          sql: [],
+          trace: [],
+          durationMs: Math.round(performance.now() - startedAt),
+          mutated: false,
+          mocked: false,
+          transport: "external",
+        };
+        get().recordApiResult(failed, request);
+        return failed;
+      }
+      const parsedBody = (await fetchResponse.json().catch(() => null)) as unknown;
+      const responseHeaders: Record<string, string> = {};
+      fetchResponse.headers.forEach((value, key) => {
+        responseHeaders[key] = value;
+      });
+      let envelope: { trace?: MockApiResponse["trace"]; sql?: string[]; mutated?: boolean; durationMs?: number } = {};
+      try {
+        envelope = JSON.parse(responseHeaders["x-bs-envelope"] || "{}") as typeof envelope;
+      } catch {
+        envelope = {};
+      }
+      const result: MockApiResponse = {
+        status: fetchResponse.status,
+        statusText: fetchResponse.statusText,
+        headers: responseHeaders,
+        body: parsedBody,
+        sql: envelope.sql ?? [],
+        trace: envelope.trace ?? [],
+        durationMs: envelope.durationMs ?? Math.round((performance.now() - startedAt) * 10) / 10,
+        mutated: envelope.mutated ?? false,
+        mocked: false,
+        transport: "external",
+      };
+      get().recordApiResult(result, request);
+      return result;
+    }
+
     const onComplete = (response: MockApiResponse, completed: MockApiRequest) =>
       get().recordApiResult(response, completed);
 
@@ -2478,7 +2684,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       return null;
     }
     try {
-      const result = await sqlite.exec(
+      const result = await dbExec(
         `SELECT * FROM ${quoteIdent(table.name)} WHERE ${quoteIdent(
           table.ownerColumn,
         )} IS NOT NULL AND ${quoteIdent(table.ownerColumn)} != ? ORDER BY ${quoteIdent(
