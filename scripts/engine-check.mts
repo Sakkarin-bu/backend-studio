@@ -6,7 +6,7 @@ import { prepareRecord } from "@/lib/engine/validator";
 import { syncTablesFromDb, type DbTableInfo } from "@/lib/db/schema-sync";
 import { splitSqlStatements, translateMysqlToSqlite } from "@/lib/db/mysql-compat";
 import { buildCreateTable, defaultLiteral } from "@/lib/db/schema-compiler";
-import { DEFAULT_AUTH_SETTINGS } from "@/lib/engine/auth-service";
+import { DEFAULT_AUTH_SETTINGS, resolveUsersSpec } from "@/lib/engine/auth-service";
 import { evaluateAssertion, extractValue, getPathValue, renderTemplate, templateVars, type AssertionResult } from "@/lib/engine/scenario";
 import { generateExportBundle } from "@/lib/exporter/generators";
 import type { MockApiRequest, MockApiResponse, QueryResult, ScenarioAssertion } from "@/types/studio";
@@ -579,6 +579,12 @@ check(
   );
   check("scenario sim extracts created id", simCourseId !== undefined, simCreate.body);
 }
+
+check("miniapp users spec resolves", resolveUsersSpec(meta.tables)?.passwordColumn.name === "password_hash");
+check(
+  "miniapp users spec rejects users-less workspace",
+  resolveUsersSpec(meta.tables.filter((table) => table.name !== "users")) === null,
+);
 
 // --- Auth lifecycle: register / login / refresh / logout -------------------
 // Tokens issued here behave like a real backend session: rotating refresh

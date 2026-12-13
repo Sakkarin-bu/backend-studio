@@ -127,6 +127,8 @@ interface StudioStore {
   variables: Record<string, string>;
   lastScenarioRun: ScenarioRunResult | null;
   scenarioRunning: boolean;
+  miniAppOpen: boolean;
+  setMiniAppOpen: (open: boolean) => void;
   upsertScenario: (scenario: TestScenario) => void;
   deleteScenario: (id: string) => void;
   setWorkspaceVariable: (key: string, value: string) => void;
@@ -790,6 +792,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   variables: {},
   lastScenarioRun: null,
   scenarioRunning: false,
+  miniAppOpen: false,
+  setMiniAppOpen: (open) => set({ miniAppOpen: open }),
   authSession: null,
   activeToken: null,
   tokenError: null,

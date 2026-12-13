@@ -7,6 +7,7 @@ import {
   Download,
   History,
   MoreHorizontal,
+  Monitor,
   PanelLeftClose,
   PanelLeftOpen,
   Redo2,
@@ -124,6 +125,7 @@ export function TopBar({
   const redoStack = useStudioStore((state) => state.redoStack);
   const undoAction = useStudioStore((state) => state.undo);
   const redoAction = useStudioStore((state) => state.redo);
+  const setMiniAppOpen = useStudioStore((state) => state.setMiniAppOpen);
   const tb = UI_TEXT[language].topbar;
   const studio = navItemFor(view, language);
   const errors = traces.filter((trace) => trace.status >= 400).length;
@@ -273,6 +275,17 @@ export function TopBar({
             </TooltipTrigger>
             <TooltipContent side="bottom">{tb.snapshotsTitle}</TooltipContent>
           </Tooltip>
+
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => setMiniAppOpen(true)}
+            className="gap-1.5 px-2.5"
+            aria-label={tb.openMiniApp}
+          >
+            <Monitor />
+            <span className="hidden text-[11px] sm:inline">{tb.openMiniApp}</span>
+          </Button>
 
           <Button
             variant="outline"

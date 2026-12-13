@@ -93,7 +93,7 @@ export async function ensureAuthTables(run: SqlRun): Promise<void> {
   );
 }
 
-interface UsersSpec {
+export interface UsersSpec {
   table: TableSchema;
   pk: ColumnSchema;
   emailColumn: ColumnSchema;
@@ -107,7 +107,7 @@ interface UsersSpec {
  * password column (`password_hash` preferred, else `password`). Returns null
  * when the workspace doesn't follow it — endpoints then answer 503.
  */
-function resolveUsersSpec(tables: TableSchema[]): UsersSpec | null {
+export function resolveUsersSpec(tables: TableSchema[]): UsersSpec | null {
   const table = tables.find((candidate) => candidate.name === "users");
   if (!table) return null;
   const pk = primaryKeyOf(table);
