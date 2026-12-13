@@ -44,3 +44,32 @@ npm run verify       # all of the above
 | Mock transport | `src/lib/engine/sw-bridge.ts`, `public/mock-sw.js` | BroadcastChannel bridge with direct-executor fallback |
 
 The service worker intercepts `/mock-api/*`; if it is not controlling the page, requests run directly through the same executor instead of being stubbed.
+
+## Server mode (real backend)
+
+Switch **Local → Server** in the top bar. The same studio then runs against a real
+Next.js server (`src/app/api/*` + a root catch-all for the designed routes):
+
+- **First run:** open the deployed site, register — the first account becomes the
+  admin/owner. Afterwards registration is admin-only; sign-in uses an httpOnly
+  session cookie (revocable server-side).
+- **Design meta** (tables, routes, policies) is stored server-side and mirrored
+  into IndexedDB as a cache; entering server mode loads the server copy (or
+  pushes the local design on first connect). Saving the design also syncs
+  physical DDL to the connected database.
+- **Public API:** designed routes are served at the deployment hostname
+  (`/users`, `/users/:id`, filters, nested lists…) by the same executor
+  (JWT + RBAC + validation + hashing). External apps authenticate with a
+  Bearer JWT from `/auth/login` (app users in your `users` table) or an API
+  token issued in **RBAC & Security → API tokens** (`Authorization: Bearer bsat_…`).
+- **Databases:** one adapter interface behind `src/server/db.ts` —
+  local SQLite file via `node:sqlite` (default `./data.db`, `/tmp` on Vercel),
+  Turso/libSQL over HTTP (`LIBSQL_URL` + `LIBSQL_AUTH_TOKEN`), Postgres
+  (`DATABASE_URL=postgresql://…`, e.g. Supabase/Neon pooler URL), or MySQL
+  (`DATABASE_URL=mysql://…`). Set `DATABASE_DRIVER` (`libsql-http` |
+  `sqlite-file` | `postgres` | `mysql`) to override auto-detection.
+
+On Vercel, set `LIBSQL_URL`/`LIBSQL_AUTH_TOKEN` (Turso) and `AUTH_SECRET` for
+durable data; the `/tmp` file fallback is for testing only and may reset when
+the instance recycles. Local mode (SQLite WASM entirely in the tab) remains
+available offline and is the default for existing workspaces.

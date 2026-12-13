@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/icons";
 import type { ColumnSchema, TableSchema } from "@/types/studio";
 import { useStudioStore } from "@/store/useStudioStore";
-import { sqlite } from "@/lib/db/sqlite-client";
+import { dbExec } from "@/lib/db/client-db";
 import { childForeignKeys, primaryKeyOf } from "@/lib/db/schema-compiler";
 import { downloadText, quoteIdent } from "@/lib/utils";
 import { parseCsv, parseJsonRows, toCsv } from "@/lib/db/csv";
@@ -303,7 +303,7 @@ function AddRowDialog({
         const selectColumns =
           display && display.name !== parentPk.name ? [parentPk.name, display.name] : [parentPk.name];
         try {
-          const result = await sqlite.exec(
+          const result = await dbExec(
             `SELECT ${selectColumns.map(quoteIdent).join(", ")} FROM ${quoteIdent(parent.name)} ORDER BY ${quoteIdent(parentPk.name)} LIMIT 200`,
           );
           entries.push([
@@ -586,7 +586,7 @@ export function DataGrid({ table }: { table: TableSchema | null }) {
 
   async function handleExportCsv() {
     if (!table) return;
-    const result = await sqlite.exec(`SELECT * FROM ${quoteIdent(table.name)}`);
+    const result = await dbExec(`SELECT * FROM ${quoteIdent(table.name)}`);
     downloadText(`${table.name}.csv`, `\uFEFF${toCsv(table.columns.map((column) => column.name), result.rows)}`);
   }
 
@@ -629,11 +629,11 @@ export function DataGrid({ table }: { table: TableSchema | null }) {
         sortColumn ?? (pk ? pk.name : table.columns[0]?.name ?? "rowid");
       const direction = sortColumn || pk ? sortDir : "ASC";
       try {
-        const count = await sqlite.exec(
+        const count = await dbExec(
           `SELECT COUNT(*) AS total FROM ${quoteIdent(table.name)}${where}`,
           bind,
         );
-        const result = await sqlite.exec(
+        const result = await dbExec(
           `SELECT * FROM ${quoteIdent(table.name)}${where} ORDER BY ${quoteIdent(
             orderBy,
           )} ${direction} LIMIT ? OFFSET ?`,
