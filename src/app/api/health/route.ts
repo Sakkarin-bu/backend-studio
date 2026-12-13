@@ -1,19 +1,19 @@
 import { NextResponse } from "next/server";
-import { getServerDb, getServerDbConfig } from "@/server/db";
+import { getDbForRequest } from "@/server/connection";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  const config = getServerDbConfig();
+export async function GET(request: Request) {
+  const db = getDbForRequest(request);
   try {
-    await getServerDb().exec("SELECT 1 AS ok");
-    return NextResponse.json({ ok: true, driver: config.driver, time: new Date().toISOString() });
+    await db.exec("SELECT 1 AS ok");
+    return NextResponse.json({ ok: true, driver: db.driver, time: new Date().toISOString() });
   } catch (error) {
     return NextResponse.json(
       {
         ok: false,
-        driver: config.driver,
+        driver: db.driver,
         error: error instanceof Error ? error.message : String(error),
       },
       { status: 503 },

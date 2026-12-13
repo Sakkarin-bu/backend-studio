@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { revokeSession, SESSION_COOKIE, clearCookieHeader } from "@/server/auth";
-import { ensureSystemTables, getServerDb } from "@/server/db";
+import { ensureSystemTables } from "@/server/db";
+import { getDbForRequest } from "@/server/connection";
 import { verifyJwt } from "@/lib/crypto/hash-engine";
 import { getAuthSecret } from "@/server/auth";
 
@@ -8,7 +9,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
-  const db = getServerDb();
+  const db = getDbForRequest(request);
   await ensureSystemTables(db);
   const authorization = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
   const cookieToken = (request.headers.get("cookie") || "")

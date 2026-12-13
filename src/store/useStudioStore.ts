@@ -19,6 +19,7 @@ import type {
   AuthSettings,
   AuthSessionState,
   TestScenario,
+  ServerConnectionProfile,
   ServerUser,
   ScenarioRunResult,
   StepRunResult,
@@ -30,7 +31,7 @@ import type {
   WorkspaceSnapshotData,
 } from "@/types/studio";
 import { sqlite } from "@/lib/db/sqlite-client";
-import { dbExec, dbExecBatch, dbExecScript, dbMigrate } from "@/lib/db/client-db";
+import { dbExec, dbExecBatch, dbExecScript, dbMigrate, encodeConnectionHeader } from "@/lib/db/client-db";
 import {
   clearBackups as clearBackupsRecord,
   clearWorkspace,
@@ -136,6 +137,8 @@ interface StudioStore {
   serverHasAdmin: boolean;
   setRuntimeMode: (mode: "local" | "server") => void;
   setServerUrl: (url: string) => void;
+  serverConnection: ServerConnectionProfile | null;
+  setServerConnection: (profile: ServerConnectionProfile | null) => void;
   refreshServerAuth: () => Promise<void>;
   serverLogin: (email: string, password: string) => Promise<string | null>;
   serverRegister: (name: string, email: string, password: string) => Promise<string | null>;
@@ -256,6 +259,7 @@ function currentMeta(state: StudioStore): WorkspaceMeta {
     variables: state.variables,
     runtimeMode: state.runtimeMode,
     serverUrl: state.serverUrl,
+    serverConnection: state.serverConnection,
     createdAt: state.workspaceCreatedAt,
     updatedAt: nowIso(),
   };
@@ -313,7 +317,7 @@ async function serverFetch(path: string, init: RequestInit = {}): Promise<Respon
   const base = state.serverUrl.replace(/\/+$/, "");
   let token: string | null = null;
   try {
-    token = window.sessionStorage.getItem("bs-server-token");
+    token = (window.localStorage.getItem("bs-server-token") || window.sessionStorage.getItem("bs-server-token"));
   } catch {
     token = null;
   }
@@ -323,6 +327,9 @@ async function serverFetch(path: string, init: RequestInit = {}): Promise<Respon
     headers: {
       "content-type": "application/json",
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(state.serverConnection
+        ? { "x-bs-connection": encodeConnectionHeader(state.serverConnection) }
+        : {}),
       ...((init.headers as Record<string, string> | undefined) || {}),
     },
   });
@@ -437,6 +444,23 @@ function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
   }
   const runtimeMode: WorkspaceMeta["runtimeMode"] = meta.runtimeMode === "server" ? "server" : "local";
   const serverUrl = typeof meta.serverUrl === "string" ? meta.serverUrl : "";
+  const serverConnection: ServerConnectionProfile | null = (() => {
+    const raw = meta.serverConnection as Partial<ServerConnectionProfile> | null | undefined;
+    if (
+      raw &&
+      typeof raw === "object" &&
+      typeof raw.url === "string" &&
+      raw.url.trim() &&
+      (raw.driver === "libsql-http" || raw.driver === "sqlite-file" || raw.driver === "postgres" || raw.driver === "mysql")
+    ) {
+      return {
+        driver: raw.driver,
+        url: raw.url,
+        ...(typeof raw.authToken === "string" && raw.authToken ? { authToken: raw.authToken } : {}),
+      };
+    }
+    return null;
+  })();
   return {
     version: WORKSPACE_VERSION,
     tables,
@@ -450,6 +474,7 @@ function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
     variables,
     runtimeMode,
     serverUrl,
+    serverConnection,
     createdAt: meta.createdAt ?? nowIso(),
     updatedAt: meta.updatedAt ?? nowIso(),
   };
@@ -647,6 +672,7 @@ async function restoreWorkspaceData(snap: WorkspaceSnapshotData): Promise<void> 
     variables: meta.variables,
     runtimeMode: meta.runtimeMode,
     serverUrl: meta.serverUrl,
+    serverConnection: meta.serverConnection,
     lastScenarioRun: null,
     scenarioRunning: false,
     workspaceCreatedAt: meta.createdAt,
@@ -872,6 +898,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   scenarioRunning: false,
   runtimeMode: "local",
   serverUrl: "",
+  serverConnection: null,
   serverUser: null,
   serverAuthStatus: "unknown",
   serverHasAdmin: false,
@@ -1335,6 +1362,18 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     scheduleMetaSave();
   },
 
+  setServerConnection: (profile) => {
+    set({ serverConnection: profile });
+    scheduleMetaSave();
+    if (profile) {
+      void get()
+        .refreshServerAuth()
+        .then(() => {
+          if (get().serverAuthStatus === "authed") void get().connectServerMeta();
+        });
+    }
+  },
+
   refreshServerAuth: async () => {
     try {
       const me = await serverFetch("/api/auth/me");
@@ -1370,7 +1409,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     if (!response.ok || !body.user) return body.error?.message ?? `Login failed (${response.status})`;
     if (typeof body.accessToken === "string") {
       try {
-        window.sessionStorage.setItem("bs-server-token", body.accessToken);
+        window.localStorage.setItem("bs-server-token", body.accessToken);
       } catch {
         // sessionStorage unavailable — cookie auth still works same-origin.
       }
@@ -1393,6 +1432,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   serverLogout: async () => {
     await serverFetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
     try {
+      window.localStorage.removeItem("bs-server-token");
       window.sessionStorage.removeItem("bs-server-token");
     } catch {
       // ignore
@@ -2330,6 +2370,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         variables: meta.variables ?? {},
         runtimeMode: meta.runtimeMode ?? "local",
         serverUrl: meta.serverUrl ?? "",
+        serverConnection: meta.serverConnection ?? null,
         workspaceCreatedAt: meta.createdAt,
         snapshots: [],
         traces: [],
@@ -2517,7 +2558,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       if (input.bearerToken === undefined) {
         delete serverHeaders.authorization;
         try {
-          const stored = window.sessionStorage.getItem("bs-server-token");
+          const stored = (window.localStorage.getItem("bs-server-token") || window.sessionStorage.getItem("bs-server-token"));
           if (stored) serverHeaders.authorization = `Bearer ${stored}`;
         } catch {
           // sessionStorage unavailable — cookie auth still applies same-origin.

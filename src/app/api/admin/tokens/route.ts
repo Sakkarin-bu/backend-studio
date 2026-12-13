@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { randomHex, sha256Hex } from "@/lib/crypto/hash-engine";
 import { requireAdmin } from "@/server/auth";
-import { ensureSystemTables, getServerDb } from "@/server/db";
+import { ensureSystemTables } from "@/server/db";
+import { getDbForRequest } from "@/server/connection";
 import { jsonError, parseJsonBody } from "@/server/http";
 import { makeId } from "@/lib/utils";
 
@@ -11,9 +12,9 @@ export const dynamic = "force-dynamic";
 const VALID_ROLES = new Set(["admin", "user", "moderator", "guest"]);
 
 export async function GET(request: Request) {
-  const admin = await requireAdmin(request).catch(() => null);
+  const admin = await requireAdmin(request, getDbForRequest(request)).catch(() => null);
   if (!admin) return jsonError(401, "unauthorized", "Admin sign-in required.");
-  const db = getServerDb();
+  const db = getDbForRequest(request);
   await ensureSystemTables(db);
   const result = await db.exec(
     `SELECT "id", "name", "role", "user_id", "created_at", "last_used_at", "revoked_at" FROM "_bs_api_tokens" ORDER BY "created_at" DESC`,
@@ -22,10 +23,10 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const admin = await requireAdmin(request).catch(() => null);
+  const admin = await requireAdmin(request, getDbForRequest(request)).catch(() => null);
   if (!admin) return jsonError(401, "unauthorized", "Admin sign-in required.");
   const body = await parseJsonBody<{ name?: string; role?: string; userId?: string | number }>(request);
-  const db = getServerDb();
+  const db = getDbForRequest(request);
   await ensureSystemTables(db);
   const role = body.role && VALID_ROLES.has(body.role) ? body.role : "user";
   const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "API token";

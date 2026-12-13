@@ -1,11 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { Boxes, Loader2, Lock, RefreshCw, TriangleAlert } from "@/components/ui/icons";
+import { Boxes, Loader2, Lock, RefreshCw, Settings2, TriangleAlert } from "@/components/ui/icons";
 import { useStudioStore } from "@/store/useStudioStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { UI_TEXT } from "@/lib/i18n";
+import { ServerConnectionDialog } from "@/components/workspace/ServerConnectionDialog";
 
 /**
  * Full-screen gate for server mode: the studio only opens after a real admin
@@ -29,6 +30,7 @@ export function ServerGate() {
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [urlDraft, setUrlDraft] = React.useState(serverUrl);
+  const [connOpen, setConnOpen] = React.useState(false);
 
   const registering = status === "guest" && !hasAdmin;
 
@@ -145,7 +147,12 @@ export function ServerGate() {
             aria-label={`${t.modeServer} URL`}
           />
         </label>
+        <Button variant="outline" className="w-full gap-1.5" onClick={() => setConnOpen(true)}>
+          <Settings2 className="size-3.5" />
+          {t.connectionBtn}
+        </Button>
       </div>
+      <ServerConnectionDialog open={connOpen} onOpenChange={setConnOpen} />
     </div>
   );
 }

@@ -207,6 +207,15 @@ export interface ServerUser {
   role: string;
 }
 
+export type ServerDriverKind = "libsql-http" | "sqlite-file" | "postgres" | "mysql";
+
+/** UI-managed connection profile (persisted in IndexedDB meta). */
+export interface ServerConnectionProfile {
+  driver: ServerDriverKind;
+  url: string;
+  authToken?: string;
+}
+
 export interface WorkspaceMeta {
   version: number;
   tables: TableSchema[];
@@ -222,6 +231,8 @@ export interface WorkspaceMeta {
   runtimeMode: "local" | "server";
   /** Empty means same origin as the studio; otherwise the CMS server origin. */
   serverUrl: string;
+  /** Optional UI-managed DB connection (overrides env config when present). */
+  serverConnection: ServerConnectionProfile | null;
   createdAt: string;
   updatedAt: string;
 }

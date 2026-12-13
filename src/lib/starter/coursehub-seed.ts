@@ -616,6 +616,7 @@ export function starterMeta(tables: TableSchema[], now = new Date().toISOString(
     variables: {},
     runtimeMode: "local",
     serverUrl: "",
+    serverConnection: null,
     createdAt: now,
     updatedAt: now,
   };

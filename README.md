@@ -68,6 +68,15 @@ Next.js server (`src/app/api/*` + a root catch-all for the designed routes):
   (`DATABASE_URL=postgresql://…`, e.g. Supabase/Neon pooler URL), or MySQL
   (`DATABASE_URL=mysql://…`). Set `DATABASE_DRIVER` (`libsql-http` |
   `sqlite-file` | `postgres` | `mysql`) to override auto-detection.
+- **Connecting from the UI:** in Server mode, open **Connection** (top bar, or
+  the gate screen before sign-in) and enter the driver + URL (+ token) —
+  e.g. a Supabase Postgres connection string. The profile is saved in this
+  browser's IndexedDB, applied immediately, and sent with admin requests as
+  an `x-bs-connection` header; it overrides the env config for studio calls
+  (external API callers still use the deployment env profile). Treat the
+  saved credentials like a vault key: only on trusted devices. Your admin
+  session token is kept in `localStorage`, so you stay signed in across
+  reloads and new tabs until logout or expiry (7 days).
 
 On Vercel, set `LIBSQL_URL`/`LIBSQL_AUTH_TOKEN` (Turso) and `AUTH_SECRET` for
 durable data; the `/tmp` file fallback is for testing only and may reset when

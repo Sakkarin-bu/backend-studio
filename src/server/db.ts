@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { Pool as PgPool, type PoolClient } from "pg";
 import mysql from "mysql2/promise";
-import type { QueryResult } from "@/types/studio";
+import type { QueryResult, ServerDriverKind } from "@/types/studio";
 import type { ExecutorDb } from "@/lib/engine/request-executor";
 
 /**
@@ -18,7 +18,7 @@ import type { ExecutorDb } from "@/lib/engine/request-executor";
  * else DATABASE_URL scheme, else a local data.db (or /tmp on Vercel).
  */
 
-export type ServerDriverKind = "libsql-http" | "sqlite-file" | "postgres" | "mysql";
+export type { ServerDriverKind };
 export type ServerDialect = "sqlite" | "postgres" | "mysql";
 
 export interface ServerDb extends ExecutorDb {
@@ -381,7 +381,7 @@ class MysqlDb implements ServerDb {
 
 // --- Factory -------------------------------------------------------------------
 
-interface ResolvedConfig {
+export interface ResolvedConfig {
   driver: ServerDriverKind;
   url: string;
   authToken?: string;
@@ -435,22 +435,26 @@ export function getServerDbConfig(): ResolvedConfig {
   return cachedConfig;
 }
 
-export function getServerDb(): ServerDb {
-  if (cachedDb) return cachedDb;
-  const config = getServerDbConfig();
+export function createServerDb(config: ResolvedConfig): ServerDb {
   switch (config.driver) {
     case "postgres":
-      cachedDb = new PostgresDb(config.url);
-      break;
+      return new PostgresDb(config.url);
     case "mysql":
-      cachedDb = new MysqlDb(config.url);
-      break;
+      return new MysqlDb(config.url);
     case "libsql-http":
-      cachedDb = new LibsqlHttpDb(createLibsqlHttpClient({ url: config.url, authToken: config.authToken }));
-      break;
-    default:
-      cachedDb = new SqliteFileDb(config.url || "./data.db");
+      return new LibsqlHttpDb(
+        createLibsqlHttpClient({ url: normalizeLibsqlUrl(config.url), authToken: config.authToken }),
+      );
+    default: {
+      const path = config.url.startsWith("file:") ? config.url.slice("file:".length) : config.url;
+      return new SqliteFileDb(path || "./data.db");
+    }
   }
+}
+
+export function getServerDb(): ServerDb {
+  if (cachedDb) return cachedDb;
+  cachedDb = createServerDb(getServerDbConfig());
   return cachedDb;
 }
 

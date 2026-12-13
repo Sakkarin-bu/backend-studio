@@ -137,20 +137,20 @@ function parseCookies(header: string | null): Record<string, string> {
 }
 
 /** Bearer session token first (cross-origin clients), then the httpOnly cookie. */
-export async function getUserFromRequest(request: Request): Promise<ServerUser | null> {
+export async function getUserFromRequest(request: Request, db?: ServerDb): Promise<ServerUser | null> {
   const authorization = request.headers.get("authorization") || "";
   const bearer = authorization.replace(/^Bearer\s+/i, "").trim();
   if (bearer) {
-    const user = await getSessionUser(bearer).catch(() => null);
+    const user = await getSessionUser(bearer, db).catch(() => null);
     if (user) return user;
   }
   const cookieToken = parseCookies(request.headers.get("cookie"))[SESSION_COOKIE];
-  if (cookieToken) return getSessionUser(cookieToken).catch(() => null);
+  if (cookieToken) return getSessionUser(cookieToken, db).catch(() => null);
   return null;
 }
 
-export async function requireAdmin(request: Request): Promise<ServerUser | null> {
-  const user = await getUserFromRequest(request).catch(() => null);
+export async function requireAdmin(request: Request, db?: ServerDb): Promise<ServerUser | null> {
+  const user = await getUserFromRequest(request, db).catch(() => null);
   return user && user.role === "admin" ? user : null;
 }
 

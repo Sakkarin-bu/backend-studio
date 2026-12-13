@@ -9,7 +9,8 @@ import {
   requireAdmin,
   toServerUser,
 } from "@/server/auth";
-import { ensureSystemTables, getServerDb } from "@/server/db";
+import { ensureSystemTables } from "@/server/db";
+import { getDbForRequest } from "@/server/connection";
 import { jsonError, parseJsonBody } from "@/server/http";
 
 export const runtime = "nodejs";
@@ -21,7 +22,7 @@ export async function POST(request: Request) {
   if (rateLimited(`register:${clientIp(request)}`)) {
     return jsonError(429, "rate_limited", "Too many registration attempts. Try again shortly.");
   }
-  const db = getServerDb();
+  const db = getDbForRequest(request);
   await ensureSystemTables(db);
   const body = await parseJsonBody<{ name?: string; email?: string; password?: string; role?: string }>(request);
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
   if (admins === 0) {
     role = "admin";
   } else {
-    const caller = await requireAdmin(request).catch(() => null);
+    const caller = await requireAdmin(request, getDbForRequest(request)).catch(() => null);
     if (!caller) {
       return jsonError(403, "registration_closed", "Registration is closed. Ask an admin to create your account.");
     }

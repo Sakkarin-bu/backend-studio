@@ -8,7 +8,8 @@ import {
   toServerUser,
   verifyServerPassword,
 } from "@/server/auth";
-import { ensureSystemTables, getServerDb } from "@/server/db";
+import { ensureSystemTables } from "@/server/db";
+import { getDbForRequest } from "@/server/connection";
 import { jsonError, parseJsonBody } from "@/server/http";
 
 export const runtime = "nodejs";
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
   if (rateLimited(`login:${clientIp(request)}`)) {
     return jsonError(429, "rate_limited", "Too many login attempts. Try again shortly.");
   }
-  const db = getServerDb();
+  const db = getDbForRequest(request);
   await ensureSystemTables(db);
   const body = await parseJsonBody<{ email?: string; password?: string }>(request);
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";

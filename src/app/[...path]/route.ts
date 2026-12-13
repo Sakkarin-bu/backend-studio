@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { sha256Hex, signJwt } from "@/lib/crypto/hash-engine";
 import { executeMockRequest } from "@/lib/engine/request-executor";
 import { getAuthSecret, getSessionUser, SESSION_COOKIE } from "@/server/auth";
-import { ensureSystemTables, getMetaRecord, getServerDb } from "@/server/db";
+import { ensureSystemTables, getMetaRecord, type ServerDb } from "@/server/db";
+import { getDbForRequest } from "@/server/connection";
 import { PUBLIC_CORS_HEADERS } from "@/server/http";
 import type { HttpMethod, WorkspaceMeta } from "@/types/studio";
 
@@ -11,12 +12,11 @@ export const dynamic = "force-dynamic";
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 
-async function translateAuthorization(request: Request): Promise<Record<string, string>> {
+async function translateAuthorization(request: Request, db: ServerDb): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   request.headers.forEach((value, key) => {
     headers[key.toLowerCase()] = value;
   });
-  const db = getServerDb();
   const secret = await getAuthSecret(db);
   const authorization = headers.authorization || "";
 
@@ -75,7 +75,7 @@ async function translateAuthorization(request: Request): Promise<Record<string, 
 async function handleInner(request: Request, context: RouteContext): Promise<NextResponse> {
   const segments = (await context.params).path || [];
   const path = `/${segments.join("/")}`;
-  const db = getServerDb();
+  const db = getDbForRequest(request);
   await ensureSystemTables(db);
   const meta = await getMetaRecord<WorkspaceMeta>(db, "workspace");
   if (!meta) {
@@ -85,7 +85,7 @@ async function handleInner(request: Request, context: RouteContext): Promise<Nex
     );
   }
 
-  const headers = await translateAuthorization(request);
+  const headers = await translateAuthorization(request, db);
   let body: unknown;
   if (request.method !== "GET" && request.method !== "HEAD") {
     const text = await request.text().catch(() => "");

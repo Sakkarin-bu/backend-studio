@@ -8,6 +8,7 @@ import {
   Download,
   History,
   LogOut,
+  Settings2,
   MoreHorizontal,
   Monitor,
   PanelLeftClose,
@@ -19,6 +20,7 @@ import {
 import { useStudioStore } from "@/store/useStudioStore";
 import { navItemFor } from "@/components/workspace/nav-items";
 import { ThemeToggle } from "@/components/workspace/ThemeToggle";
+import { ServerConnectionDialog } from "@/components/workspace/ServerConnectionDialog";
 import { ActorSwitcher } from "@/components/workspace/ActorSwitcher";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -131,6 +133,7 @@ export function TopBar({
   const setRuntimeMode = useStudioStore((state) => state.setRuntimeMode);
   const serverUser = useStudioStore((state) => state.serverUser);
   const serverLogout = useStudioStore((state) => state.serverLogout);
+  const [connOpen, setConnOpen] = React.useState(false);
   const tb = UI_TEXT[language].topbar;
   const sm = UI_TEXT[language].serverMode;
   const studio = navItemFor(view, language);
@@ -309,6 +312,19 @@ export function TopBar({
             </Button>
           </div>
 
+          {runtimeMode === "server" ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="hidden h-7 gap-1 px-2 text-[10px] text-muted-foreground md:inline-flex"
+              aria-label={sm.connectionBtn}
+              onClick={() => setConnOpen(true)}
+            >
+              <Settings2 className="size-3.5" />
+              {sm.connectionBtn}
+            </Button>
+          ) : null}
+
           {runtimeMode === "server" && serverUser ? (
             <>
               <span
@@ -373,6 +389,7 @@ export function TopBar({
             </Button>
         </div>
       </header>
+      <ServerConnectionDialog open={connOpen} onOpenChange={setConnOpen} />
     </TooltipProvider>
   );
 }

@@ -1,5 +1,5 @@
 import { sqlite } from "@/lib/db/sqlite-client";
-import type { QueryResult } from "@/types/studio";
+import type { QueryResult, ServerConnectionProfile } from "@/types/studio";
 
 /**
  * Client-side data access facade. In local mode everything runs on the
@@ -11,6 +11,7 @@ import type { QueryResult } from "@/types/studio";
 interface RuntimeStateShape {
   runtimeMode: "local" | "server";
   serverUrl: string;
+  serverConnection: ServerConnectionProfile | null;
 }
 
 async function runtimeState(): Promise<RuntimeStateShape> {
@@ -24,11 +25,21 @@ function serverBase(state: RuntimeStateShape): string {
   return state.serverUrl.replace(/\/+$/, "");
 }
 
+/** Encodes a connection profile for the `x-bs-connection` header (base64url). */
+export function encodeConnectionHeader(profile: ServerConnectionProfile): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(profile));
+  let binary = "";
+  bytes.forEach((byte) => {
+    binary += String.fromCharCode(byte);
+  });
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
 export async function serverFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const state = await runtimeState();
   let token: string | null = null;
   try {
-    token = window.sessionStorage.getItem("bs-server-token");
+    token = window.localStorage.getItem("bs-server-token") || window.sessionStorage.getItem("bs-server-token");
   } catch {
     token = null;
   }
@@ -38,6 +49,7 @@ export async function serverFetch(path: string, init: RequestInit = {}): Promise
     headers: {
       "content-type": "application/json",
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(state.serverConnection ? { "x-bs-connection": encodeConnectionHeader(state.serverConnection) } : {}),
       ...((init.headers as Record<string, string> | undefined) || {}),
     },
   });

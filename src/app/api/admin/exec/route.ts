@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/server/auth";
-import { getServerDb } from "@/server/db";
+import { getDbForRequest } from "@/server/connection";
 import { jsonError, parseJsonBody } from "@/server/http";
 
 export const runtime = "nodejs";
@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 /** Admin-only SQL execution used by the studio's internal data operations. */
 export async function POST(request: Request) {
-  const admin = await requireAdmin(request).catch(() => null);
+  const admin = await requireAdmin(request, getDbForRequest(request)).catch(() => null);
   if (!admin) return jsonError(401, "unauthorized", "Admin sign-in required.");
   const body = await parseJsonBody<{
     sql?: string;
@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     script?: string;
     batch?: { sql: string; bind?: unknown[] }[];
   }>(request);
-  const db = getServerDb();
+  const db = getDbForRequest(request);
   try {
     if (Array.isArray(body.batch)) {
       const result = await db.execBatch(body.batch);
