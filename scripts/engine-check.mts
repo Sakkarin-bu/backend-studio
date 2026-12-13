@@ -497,6 +497,22 @@ fakeDbTables.push({
   uniqueColumns: [],
 });
 const synced = syncTablesFromDb(meta.tables, fakeDbTables);
+fakeDbTables.push({
+  name: "_auth_sessions",
+  columns: [
+    { name: "id", type: "TEXT", notNull: true, defaultValue: null, pk: 1 },
+    { name: "user_id", type: "INTEGER", notNull: true, defaultValue: null, pk: 0 },
+  ],
+  foreignKeys: [],
+  uniqueColumns: [],
+});
+const syncedWithAuth = syncTablesFromDb(meta.tables, fakeDbTables);
+check(
+  "sql sync hides _auth system tables",
+  !syncedWithAuth.addedNames.includes("_auth_sessions") &&
+    !syncedWithAuth.tables.some((table) => table.name === "_auth_sessions"),
+  syncedWithAuth.addedNames,
+);
 check("sql sync adds new table", synced.addedNames.includes("notes"), synced.addedNames);
 check("sql sync removes dropped table", synced.removedNames.includes("lessons"), synced.removedNames);
 check(

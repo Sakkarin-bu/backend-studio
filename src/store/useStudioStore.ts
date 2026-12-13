@@ -16,6 +16,7 @@ import type {
   TableSchema,
   StoredBackup,
   TokenMode,
+  AuthSettings,
   TraceEntry,
   TraceStep,
   RedoEntry,
@@ -61,6 +62,7 @@ import {
   policyKey,
 } from "@/lib/engine/rbac-evaluator";
 import { createActorToken, decodeJwt } from "@/lib/crypto/hash-engine";
+import { DEFAULT_AUTH_SETTINGS, resolveAuthSettings } from "@/lib/engine/auth-service";
 import { prepareRecord } from "@/lib/engine/validator";
 import { samplePayload } from "@/lib/engine/sample-payload";
 import {
@@ -115,6 +117,7 @@ interface StudioStore {
   actors: Actor[];
   activeActorId: string;
   tokenMode: TokenMode;
+  authSettings: AuthSettings;
   activeToken: string | null;
   tokenError: string | null;
   rowCounts: Record<string, number>;
@@ -211,6 +214,7 @@ function currentMeta(state: StudioStore): WorkspaceMeta {
     actors: state.actors,
     activeActorId: state.activeActorId,
     tokenMode: state.tokenMode,
+    authSettings: state.authSettings,
     createdAt: state.workspaceCreatedAt,
     updatedAt: nowIso(),
   };
@@ -326,6 +330,7 @@ function normalizeMeta(meta: WorkspaceMeta): WorkspaceMeta {
     actors,
     activeActorId,
     tokenMode: meta.tokenMode === "expired" || meta.tokenMode === "tampered" ? meta.tokenMode : "valid",
+    authSettings: resolveAuthSettings(meta.authSettings),
     createdAt: meta.createdAt ?? nowIso(),
     updatedAt: meta.updatedAt ?? nowIso(),
   };
@@ -485,6 +490,7 @@ async function restoreWorkspaceData(snap: WorkspaceSnapshotData): Promise<void> 
     actors: meta.actors,
     activeActorId,
     tokenMode: meta.tokenMode,
+    authSettings: meta.authSettings,
     workspaceCreatedAt: meta.createdAt,
     runnerDrafts: Object.fromEntries(
       Object.entries(state.runnerDrafts).filter(([routeId]) =>
@@ -540,7 +546,7 @@ async function takeBackup(label: string): Promise<void> {
 
 async function introspectDbTables(): Promise<DbTableInfo[]> {
   const tablesResult = await sqlite.exec(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_auth_%' ORDER BY name",
   );
   const infos: DbTableInfo[] = [];
   for (const row of tablesResult.rows) {
@@ -698,6 +704,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   actors: [],
   activeActorId: "actor_bypass",
   tokenMode: "valid",
+  authSettings: { ...DEFAULT_AUTH_SETTINGS },
   activeToken: null,
   tokenError: null,
   rowCounts: {},
@@ -1766,6 +1773,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         actors: meta.actors,
         activeActorId: meta.activeActorId,
         tokenMode: meta.tokenMode,
+        authSettings: resolveAuthSettings(meta.authSettings),
         workspaceCreatedAt: meta.createdAt,
         snapshots: [],
         traces: [],

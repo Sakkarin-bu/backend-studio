@@ -94,13 +94,16 @@ export function syncTablesFromDb(
   existing: TableSchema[],
   dbTables: DbTableInfo[],
 ): { tables: TableSchema[]; addedNames: string[]; removedNames: string[]; changed: boolean } {
+  // System tables (_auth_sessions, _auth_attempts) are real SQLite tables but
+  // deliberately invisible to the studio schema.
+  const visibleDbTables = dbTables.filter((table) => !table.name.startsWith("_auth_"));
   const existingByName = new Map(existing.map((table) => [table.name, table]));
-  const dbNames = new Set(dbTables.map((table) => table.name));
+  const dbNames = new Set(visibleDbTables.map((table) => table.name));
   const addedNames: string[] = [];
   const removedNames = existing.filter((table) => !dbNames.has(table.name)).map((table) => table.name);
   let nextPositionIndex = existing.length;
 
-  const tables = dbTables.map((dbTable) => {
+  const tables = visibleDbTables.map((dbTable) => {
     const prior = existingByName.get(dbTable.name);
     const fkByFrom = new Map(dbTable.foreignKeys.map((fk) => [fk.from, fk]));
     const pkCount = dbTable.columns.filter((column) => column.pk > 0).length;

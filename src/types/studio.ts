@@ -103,6 +103,31 @@ export interface Actor {
 
 export type TokenMode = "valid" | "expired" | "tampered";
 
+/** Per-workspace auth policy for the auth lifecycle endpoints. */
+export interface AuthSettings {
+  jwtSecret: string;
+  accessTtlSec: number;
+  refreshTtlSec: number;
+  lockoutThreshold: number;
+  lockoutMinutes: number;
+}
+
+export interface AuthSessionUser {
+  id: number;
+  email: string;
+  role: string;
+  name: string;
+}
+
+/** Client-side session issued by POST /auth/login (memory-only in the store). */
+export interface AuthSessionState {
+  accessToken: string;
+  refreshToken: string;
+  user: AuthSessionUser;
+  /** Access-token expiry, epoch seconds. */
+  expiresAt: number;
+}
+
 export interface WorkspaceMeta {
   version: number;
   tables: TableSchema[];
@@ -111,6 +136,7 @@ export interface WorkspaceMeta {
   actors: Actor[];
   activeActorId: string;
   tokenMode: TokenMode;
+  authSettings: AuthSettings;
   createdAt: string;
   updatedAt: string;
 }

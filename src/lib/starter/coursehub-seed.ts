@@ -557,6 +557,13 @@ export function starterMeta(tables: TableSchema[], now = new Date().toISOString(
     actors: starterActors(),
     activeActorId: "actor_bypass",
     tokenMode: "valid",
+    authSettings: {
+      jwtSecret: "backend-studio-demo-secret-v1",
+      accessTtlSec: 900,
+      refreshTtlSec: 604800,
+      lockoutThreshold: 5,
+      lockoutMinutes: 15,
+    },
     createdAt: now,
     updatedAt: now,
   };
